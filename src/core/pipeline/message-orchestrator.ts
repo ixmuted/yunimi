@@ -16,6 +16,7 @@ import {
 } from '../agent/tools/tool.types.js';
 import type { MediaRouterService } from '../conversation/media-router.service.js';
 import type { PromptAssembler } from '../conversation/prompt-assembler.js';
+import type { EpisodicService } from '../memory/episodic.service.js';
 import type { GuildMemoryService } from '../memory/guild-memory.service.js';
 import type { MemoryService } from '../memory/memory.service.js';
 import type { MemorySessionBatcher } from '../memory/session-batcher.js';
@@ -64,6 +65,7 @@ export interface MessageOrchestratorDeps {
   memoryService?: MemoryService;
   guildMemoryService?: GuildMemoryService;
   sessionBatcher?: MemorySessionBatcher;
+  episodicService?: EpisodicService;
 }
 
 export function buildConversationKey(
@@ -204,7 +206,7 @@ export class MessageOrchestrator {
           ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
           : { kind: 'dm', userId: message.authorId };
 
-        const [triage, userMemory, guildMemory, fileSearchChunks] = await Promise.all([
+        const [triage, userMemory, guildMemory, episodicSummaries, fileSearchChunks] = await Promise.all([
           this.deps.triageService.evaluate({
             userMessage: message.cleanContent,
             hasMedia: mediaResult.parts.length > 0,
@@ -230,6 +232,9 @@ export class MessageOrchestrator {
                 liveRoles: message.liveRoles,
               })
             : Promise.resolve(undefined),
+          this.deps.episodicService && (userMemoryOn || serverMemoryOn)
+            ? this.deps.episodicService.prefetchRecent(convKey).catch(() => [])
+            : Promise.resolve([]),
           this.deps.enableFileSearch &&
           message.isOwnerGuild &&
           this.deps.fileSearch &&
@@ -267,6 +272,7 @@ export class MessageOrchestrator {
               ? { ...userMemory, deltaFacts: [] }
               : userMemory,
           guildMemory,
+          episodicSummaries,
         });
 
         const urlContextEnabled = triage.needsUrlContext || message.detectedUrls.length > 0;

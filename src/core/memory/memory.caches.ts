@@ -1,5 +1,6 @@
 import { LIMITS } from '../../config/limits.config.js';
 import type {
+  EpisodicSummaryDoc,
   GuildMemberProfile,
   GuildMemoryDoc,
   GuildSocialEdge,
@@ -7,6 +8,7 @@ import type {
   MemoryScope,
   UserMemoryProfile,
 } from '../ports/memory.port.js';
+import type { UserCentroidIndex } from './centroid-index.js';
 
 export interface HotFactEntry {
   readonly _id: string;
@@ -22,6 +24,12 @@ export interface HotUserIndex {
   readonly userId: string;
   readonly facts: readonly HotFactEntry[];
   readonly loadedAt: number;
+  centroidIndex?: UserCentroidIndex | null;
+}
+
+export interface CachedQueryEmbedding {
+  readonly vec: Int8Array;
+  readonly expiresAt: number;
 }
 
 export interface CacheStats {
@@ -29,6 +37,10 @@ export interface CacheStats {
   readonly usedBytes: number;
   readonly maxBytes: number;
   readonly nominalMaxBytes: number;
+}
+
+export function normalizeQueryCacheKey(queryText: string): string {
+  return queryText.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 256);
 }
 
 export class BoundedByteLRU<K, V> {
@@ -84,8 +96,9 @@ export class BoundedByteLRU<K, V> {
     return this.map.delete(key);
   }
 
-  shrink(): void {
-    this.maxBytes = Math.max(1024, Math.floor(this.nominalMaxBytes / 2));
+  shrinkTo(fraction: number): void {
+    const clamped = Math.max(0.05, Math.min(1, fraction));
+    this.maxBytes = Math.max(1024, Math.floor(this.nominalMaxBytes * clamped));
     while (this.usedBytes > this.maxBytes && this.map.size > 0) {
       const oldestKey = this.map.keys().next().value as K | undefined;
       if (oldestKey === undefined) break;
@@ -93,6 +106,10 @@ export class BoundedByteLRU<K, V> {
       if (oldest) this.usedBytes -= oldest.bytes;
       this.map.delete(oldestKey);
     }
+  }
+
+  shrink(): void {
+    this.shrinkTo(0.5);
   }
 
   clear(): void {
@@ -120,12 +137,15 @@ export class MemoryCacheRegistry {
   public readonly guildMemory: BoundedByteLRU<string, GuildMemoryDoc>;
   public readonly guildMember: BoundedByteLRU<string, GuildMemberProfile>;
   public readonly socialEdge: BoundedByteLRU<string, GuildSocialEdge>;
+  public readonly queryEmbedding: BoundedByteLRU<string, CachedQueryEmbedding>;
+  public readonly episodicSummary: BoundedByteLRU<string, readonly EpisodicSummaryDoc[]>;
 
   constructor() {
     this.hotIndex = new BoundedByteLRU(
       LIMITS.MEMORY_V2.HOT_INDEX_CAP_BYTES,
       (_k, idx) =>
         128 +
+        (idx.centroidIndex ? idx.centroidIndex.clusters.length * 288 : 0) +
         idx.facts.reduce(
           (acc, f) => acc + 128 + f.text.length * 2 + (f.embInt8?.byteLength ?? 0),
           0,
@@ -161,6 +181,71 @@ export class MemoryCacheRegistry {
         e.summary.length * 2 +
         e.recentEvents.reduce((acc, ev) => acc + 48 + ev.note.length * 2, 0),
     );
+    this.queryEmbedding = new BoundedByteLRU(
+      LIMITS.MEMORY_V2.QUERY_EMBEDDING_CAP_BYTES,
+      (k, entry) => 64 + k.length * 2 + entry.vec.byteLength,
+    );
+    this.episodicSummary = new BoundedByteLRU(
+      LIMITS.MEMORY_V2.EPISODIC_CAP_BYTES,
+      (k, docs) =>
+        64 +
+        k.length * 2 +
+        docs.reduce(
+          (acc, d) => acc + 96 + d.summary.length * 2 + d.topics.join('').length * 2,
+          0,
+        ),
+    );
+  }
+
+  getCachedQueryEmbedding(queryText: string, now = Date.now()): Int8Array | undefined {
+    const key = normalizeQueryCacheKey(queryText);
+    if (!key) return undefined;
+    const entry = this.queryEmbedding.get(key);
+    if (!entry) return undefined;
+    if (now > entry.expiresAt) {
+      this.queryEmbedding.delete(key);
+      return undefined;
+    }
+    return entry.vec;
+  }
+
+  setCachedQueryEmbedding(queryText: string, vec: Int8Array, now = Date.now()): void {
+    const key = normalizeQueryCacheKey(queryText);
+    if (!key) return;
+    this.queryEmbedding.set(key, {
+      vec,
+      expiresAt: now + LIMITS.MEMORY_V2.QUERY_EMBEDDING_TTL_MS,
+    });
+  }
+
+  /** Tier 1 (RSS >= 260 MB): Clear socialEdge & guildMemory; shrink guildMember, episodic, queryEmbedding 50%; keep hotIndex & profileCard. */
+  shedTier1Warn(): void {
+    this.socialEdge.clear();
+    this.guildMemory.clear();
+    this.guildMember.shrinkTo(0.5);
+    this.episodicSummary.shrinkTo(0.5);
+    this.queryEmbedding.shrinkTo(0.5);
+  }
+
+  /** Tier 2 (RSS >= 285 MB): Clear socialEdge, guildMemory, guildMember, queryEmbedding; shrink hotIndex & episodic 50%; keep L0 profileCard. */
+  shedTier2High(): void {
+    this.socialEdge.clear();
+    this.guildMemory.clear();
+    this.guildMember.clear();
+    this.queryEmbedding.clear();
+    this.hotIndex.shrinkTo(0.5);
+    this.episodicSummary.shrinkTo(0.5);
+  }
+
+  /** Tier 3 (RSS >= 300 MB): Clear all secondary & hotIndex caches; shrink L0 profileCard to 25% (keeps hottest users' L0 cards). */
+  shedTier3Critical(): void {
+    this.socialEdge.clear();
+    this.guildMemory.clear();
+    this.guildMember.clear();
+    this.queryEmbedding.clear();
+    this.episodicSummary.clear();
+    this.hotIndex.clear();
+    this.profileCard.shrinkTo(0.25);
   }
 
   shrinkAll(): void {
@@ -169,6 +254,8 @@ export class MemoryCacheRegistry {
     this.guildMemory.shrink();
     this.guildMember.shrink();
     this.socialEdge.shrink();
+    this.queryEmbedding.shrink();
+    this.episodicSummary.shrink();
   }
 
   clearAll(): void {
@@ -177,6 +264,8 @@ export class MemoryCacheRegistry {
     this.guildMemory.clear();
     this.guildMember.clear();
     this.socialEdge.clear();
+    this.queryEmbedding.clear();
+    this.episodicSummary.clear();
   }
 
   restoreAll(): void {
@@ -185,6 +274,8 @@ export class MemoryCacheRegistry {
     this.guildMemory.restore();
     this.guildMember.restore();
     this.socialEdge.restore();
+    this.queryEmbedding.restore();
+    this.episodicSummary.restore();
   }
 
   totalUsedBytes(): number {
@@ -193,7 +284,9 @@ export class MemoryCacheRegistry {
       this.profileCard.stats().usedBytes +
       this.guildMemory.stats().usedBytes +
       this.guildMember.stats().usedBytes +
-      this.socialEdge.stats().usedBytes
+      this.socialEdge.stats().usedBytes +
+      this.queryEmbedding.stats().usedBytes +
+      this.episodicSummary.stats().usedBytes
     );
   }
 
@@ -204,6 +297,8 @@ export class MemoryCacheRegistry {
       guildMemory: this.guildMemory.stats(),
       guildMember: this.guildMember.stats(),
       socialEdge: this.socialEdge.stats(),
+      queryEmbedding: this.queryEmbedding.stats(),
+      episodicSummary: this.episodicSummary.stats(),
       totalUsedBytes: this.totalUsedBytes(),
     };
   }

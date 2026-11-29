@@ -12,6 +12,7 @@ import { GeminiMemoryExtractorAdapter } from './adapters/gemini/memory-extractor
 import { MediaSearchAdapter } from './adapters/http/media-search.adapter.js';
 import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { MongoConversationRepository } from './adapters/mongo/repositories/conversation.repo.js';
+import { MongoEpisodicRepository } from './adapters/mongo/repositories/episodic.repo.js';
 import { MongoGuildMemoryRepository } from './adapters/mongo/repositories/guild-memory.repo.js';
 import { MongoGuildRepository } from './adapters/mongo/repositories/guild.repo.js';
 import { MongoIdempotencyRepository } from './adapters/mongo/repositories/idempotency.repo.js';
@@ -35,6 +36,7 @@ import { ToolRegistry } from './core/agent/tools/tool-registry.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
 import { PromptAssembler } from './core/conversation/prompt-assembler.js';
 import { MemoryConsolidator } from './core/memory/consolidator.js';
+import { EpisodicService } from './core/memory/episodic.service.js';
 import { GuildMemoryService } from './core/memory/guild-memory.service.js';
 import { MemoryIngestQueue } from './core/memory/ingest-queue.js';
 import { MemoryCacheRegistry } from './core/memory/memory.caches.js';
@@ -104,6 +106,7 @@ async function bootstrap(): Promise<void> {
   const idempotencyRepo = new MongoIdempotencyRepository(mongo);
   const jobRepo = new MongoJobRepository(mongo);
   const memoryRepo = new MongoMemoryRepository(mongo);
+  const episodicRepo = new MongoEpisodicRepository(mongo);
   const guildMemoryRepo = new MongoGuildMemoryRepository(mongo);
   const socialGraphRepo = new MongoSocialGraphRepository(mongo);
   const reminderRepo = new MongoReminderRepository(mongo);
@@ -136,7 +139,8 @@ async function bootstrap(): Promise<void> {
 
   const memoryCaches = new MemoryCacheRegistry();
   const ingestQueue = new MemoryIngestQueue(memoryRepo);
-  const reconciler = new MemoryReconciler(memoryRepo, embeddingAdapter, memoryExtractorAdapter);
+  const reconciler = new MemoryReconciler(memoryRepo, embeddingAdapter, memoryExtractorAdapter, memoryCaches);
+  const episodicService = new EpisodicService(episodicRepo, memoryCaches);
   const consolidator = new MemoryConsolidator(memoryRepo, embeddingAdapter, memoryExtractorAdapter);
   const profileCards = new ProfileCardService(
     memoryRepo,
@@ -161,6 +165,7 @@ async function bootstrap(): Promise<void> {
     profileCards,
     guildMemoryService,
     memoryCaches,
+    episodicService,
   );
 
   // 5. Wire Action-Multiplexed Capability Packs into Central ToolRegistry
@@ -205,6 +210,7 @@ async function bootstrap(): Promise<void> {
     memoryService,
     guildMemoryService,
     sessionBatcher,
+    episodicService,
   });
 
   const userQueue = new UserQueueService((batch) => orchestrator.handleBatch(batch));
@@ -237,6 +243,7 @@ async function bootstrap(): Promise<void> {
   // 7. Start Background Jobs (Usage Flusher, Memory Batcher, Reminder Poller, Cleaner, Watchdog)
   usageFlusher.start();
   if (env.ENABLE_MEMORY) {
+    memoryService.startTouchFlusher();
     sessionBatcher.start();
   }
 
@@ -281,17 +288,25 @@ async function bootstrap(): Promise<void> {
       mediaRouter.setUploadsPaused(paused);
     },
     onMemoryWarn: () => {
-      memoryCaches.shrinkAll();
+      memoryCaches.shedTier1Warn();
+      void ingestQueue.flushToMongo();
+    },
+    onMemoryHigh: () => {
+      memoryCaches.shedTier2High();
       void ingestQueue.flushToMongo();
     },
     onMemoryCritical: () => {
-      memoryCaches.clearAll();
+      memoryCaches.shedTier3Critical();
       ingestQueue.pause();
       void ingestQueue.flushToMongo();
     },
     onMemoryRecover: () => {
       memoryCaches.restoreAll();
       ingestQueue.resume();
+    },
+    onDegradedModeChange: (degraded) => {
+      memoryService.setDegradedMode(degraded);
+      sessionBatcher.setDegradedMode(degraded);
     },
   });
   watchdogJob.start();
@@ -325,6 +340,8 @@ async function bootstrap(): Promise<void> {
           watchdog: {
             state: watchdogJob.getState(),
             mediaUploadsPaused: watchdogJob.isMediaUploadsPaused(),
+            degradedMode: watchdogJob.isDegradedMode(),
+            eventLoopP99Ms: watchdogJob.getEventLoopP99Ms(),
           },
           keyPool: geminiKeyPool.getHealthSnapshot(),
         };
@@ -352,6 +369,7 @@ async function bootstrap(): Promise<void> {
     reminderPoller.stop();
     presenter.typingManager.stopAll();
     await sessionBatcher.stop();
+    await memoryService.stop();
     await usageFlusher.stop();
     await httpServer.stop().catch(() => undefined);
     discordClient.destroy();

@@ -58,6 +58,13 @@ function buildMongoScopeFilter(filter: VectorScopeFilter): Document {
   };
 }
 
+/**
+ * MongoDB Memory v2 repository:
+ * - NO TTL on `memory_facts` or `memory_profiles`
+ * - Native MongoDB Atlas `$vectorSearch` (`memory_facts_vector_idx`, 768-d scalar quantization)
+ * - 48h TTL strictly on `memory_queue`
+ * - 5 MB capped collection for `memory_audit`
+ */
 export class MongoMemoryRepository implements IMemoryRepository {
   constructor(private readonly mongo: MongoConnection) {}
 
@@ -202,6 +209,25 @@ export class MongoMemoryRepository implements IMemoryRepository {
       { _id: { $in: [...factIds] }, userId },
       { $set: { lastAccessedAt: accessedAt }, $inc: { accessCount: 1 } },
     );
+  }
+
+  async batchTouchFacts(
+    entries: readonly { userId: string; factIds: readonly string[] }[],
+    accessedAt: Date,
+  ): Promise<void> {
+    const db = this.mongo.getDb();
+    if (!db || entries.length === 0) return;
+    const ops = entries
+      .filter((e) => e.factIds.length > 0)
+      .map((e) => ({
+        updateMany: {
+          filter: { _id: { $in: [...e.factIds] }, userId: e.userId },
+          update: { $set: { lastAccessedAt: accessedAt }, $inc: { accessCount: 1 } },
+        },
+      }));
+    if (ops.length > 0) {
+      await db.collection<MemoryFact>('memory_facts').bulkWrite(ops, { ordered: false });
+    }
   }
 
   async countActiveFacts(userId: string): Promise<number> {

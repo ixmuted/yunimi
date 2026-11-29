@@ -10,7 +10,9 @@ import type {
   MemoryFact,
   MemoryFactSource,
 } from '../ports/memory.port.js';
-import { cosineFloat32 } from './ranker.js';
+import { selectTopClusterFactIndices } from './centroid-index.js';
+import type { HotFactEntry, MemoryCacheRegistry } from './memory.caches.js';
+import { cosineFloat32, cosineInt8, MRL_FINE_DIMS, quantizeUnitVector } from './ranker.js';
 import { checkNeverStore } from './scope.policy.js';
 
 export interface ReconcileSummary {
@@ -21,11 +23,28 @@ export interface ReconcileSummary {
   blocked: number;
 }
 
+interface CandidateMatch {
+  readonly _id: string;
+  readonly text: string;
+  readonly kind: MemoryFact['kind'];
+  readonly scope: MemoryFact['scope'];
+  readonly validFrom: Date;
+}
+
+/**
+ * Deterministic-first memory reconciler:
+ * - > 0.92 cosine -> NOOP (duplicate)
+ * - < 0.60 cosine -> ADD immediately
+ * - 0.60..0.92 -> single batched LLM call returning ADD | UPDATE | SUPERSEDE | NOOP
+ * Above RECONCILE_HOT_ONLY_THRESHOLD (100 active facts), matches against cached HotUserIndex
+ * (+ centroid index if present) and only queries MongoDB $vectorSearch (limit 15) on gray-zone/cold misses.
+ */
 export class MemoryReconciler {
   constructor(
     private readonly repo: IMemoryRepository,
     private readonly embeddings: IEmbeddingPort,
     private readonly extractor: IMemoryExtractorPort,
+    private readonly caches?: MemoryCacheRegistry,
   ) {}
 
   async reconcile(
@@ -55,8 +74,13 @@ export class MemoryReconciler {
 
     if (validCandidates.length === 0) return summary;
 
+    const activeCount = await this.repo.countActiveFacts(userId).catch(() => 0);
+    const hotIndex = this.caches?.hotIndex.get(userId);
+    const useHotOnlyFastPath =
+      activeCount > LIMITS.MEMORY_V2.RECONCILE_HOT_ONLY_THRESHOLD && hotIndex !== undefined;
+
     const [existingFacts, vecMap] = await Promise.all([
-      this.repo.findAllActiveFacts(userId),
+      useHotOnlyFastPath ? Promise.resolve([] as MemoryFact[]) : this.repo.findAllActiveFacts(userId),
       this.embeddings
         .embedDocuments(
           validCandidates.map((v) => ({
@@ -70,20 +94,59 @@ export class MemoryReconciler {
 
     const now = new Date();
     const grayZone: GrayZonePair[] = [];
-    const grayCandidateMap = new Map<string, { candidate: ExtractedFactCandidate; vec?: Float32Array }>();
+    const grayCandidateMap = new Map<
+      string,
+      { candidate: ExtractedFactCandidate; vec?: Float32Array }
+    >();
 
     for (const item of validCandidates) {
       const vec = vecMap.get(item.id);
       let bestSim = 0;
-      let nearest: MemoryFact | null = null;
+      let nearest: CandidateMatch | null = null;
 
-      if (vec) {
+      if (useHotOnlyFastPath && hotIndex) {
+        const match = this.findNearestInHotIndex(hotIndex.facts, hotIndex.centroidIndex, item.candidate.text, vec);
+        bestSim = match.sim;
+        nearest = match.nearest;
+
+        // If candidate falls in gray zone or low confidence on hot subset, refine with bounded $vectorSearch (limit 15)
+        if (vec && bestSim < LIMITS.MEMORY_V2.RECONCILE_NOOP_SIMILARITY) {
+          try {
+            const hits = await this.repo.vectorSearch({
+              queryVector: Array.from(vec),
+              filter: { userId, status: 'active', allowedScopeKinds: ['global', 'guild', 'dm'] },
+              numCandidates: 45,
+              limit: 15,
+            });
+            for (const h of hits) {
+              if (h.score > bestSim) {
+                bestSim = h.score;
+                nearest = {
+                  _id: h.fact._id,
+                  text: h.fact.text,
+                  kind: h.fact.kind,
+                  scope: h.fact.scope,
+                  validFrom: h.fact.validFrom,
+                };
+              }
+            }
+          } catch {
+            // Keep hot-index match if $vectorSearch is unavailable
+          }
+        }
+      } else if (vec) {
         for (const ex of existingFacts) {
           if (!ex.emb?.v.length) continue;
           const sim = cosineFloat32(vec, ex.emb.v);
           if (sim > bestSim) {
             bestSim = sim;
-            nearest = ex;
+            nearest = {
+              _id: ex._id,
+              text: ex.text,
+              kind: ex.kind,
+              scope: ex.scope,
+              validFrom: ex.validFrom,
+            };
           }
         }
       } else {
@@ -91,7 +154,13 @@ export class MemoryReconciler {
         const dup = existingFacts.find((e) => e.text.trim().toLowerCase() === lower);
         if (dup) {
           bestSim = 1;
-          nearest = dup;
+          nearest = {
+            _id: dup._id,
+            text: dup.text,
+            kind: dup.kind,
+            scope: dup.scope,
+            validFrom: dup.validFrom,
+          };
         }
       }
 
@@ -109,13 +178,7 @@ export class MemoryReconciler {
       grayZone.push({
         candidateId: item.id,
         candidate: item.candidate,
-        nearestExisting: {
-          _id: nearest._id,
-          text: nearest.text,
-          kind: nearest.kind,
-          scope: nearest.scope,
-          validFrom: nearest.validFrom,
-        },
+        nearestExisting: nearest,
         similarity: bestSim,
       });
       grayCandidateMap.set(item.id, { candidate: item.candidate, vec });
@@ -176,6 +239,62 @@ export class MemoryReconciler {
     }
 
     return summary;
+  }
+
+  private findNearestInHotIndex(
+    facts: readonly HotFactEntry[],
+    centroidIndex: import('./centroid-index.js').UserCentroidIndex | null | undefined,
+    candidateText: string,
+    vec: Float32Array | undefined,
+  ): { sim: number; nearest: CandidateMatch | null } {
+    if (!vec) {
+      const lower = candidateText.trim().toLowerCase();
+      const dup = facts.find((f) => f.text.trim().toLowerCase() === lower);
+      return dup
+        ? {
+            sim: 1,
+            nearest: {
+              _id: dup._id,
+              text: dup.text,
+              kind: dup.kind,
+              scope: dup.scope,
+              validFrom: dup.lastAccessedAt,
+            },
+          }
+        : { sim: 0, nearest: null };
+    }
+
+    const qInt8 = quantizeUnitVector(vec);
+    const pool: readonly HotFactEntry[] =
+      centroidIndex && centroidIndex.clusters.length > 0
+        ? selectTopClusterFactIndices(centroidIndex, qInt8, LIMITS.MEMORY_V2.KMEANS_TOP_CLUSTERS)
+            .map((i) => facts[i])
+            .filter((f): f is HotFactEntry => Boolean(f))
+        : facts;
+
+    let bestSim = 0;
+    let best: HotFactEntry | null = null;
+    for (const f of pool) {
+      if (!f.embInt8) continue;
+      const sim = cosineInt8(qInt8, f.embInt8, MRL_FINE_DIMS);
+      if (sim > bestSim) {
+        bestSim = sim;
+        best = f;
+      }
+    }
+
+    return {
+      sim: bestSim,
+      nearest: best
+        ? {
+            _id: best._id,
+            text: best.text,
+            kind: best.kind,
+            scope: best.scope,
+            validFrom: best.lastAccessedAt,
+          }
+        : null,
+    };
   }
 
   private async insertNewFact(

@@ -12,6 +12,7 @@ import type {
   UserMemoryProfile,
   UserRelationshipState,
 } from '../ports/memory.port.js';
+import { buildCentroidIndexAsync } from './centroid-index.js';
 import type { HotFactEntry, HotUserIndex, MemoryCacheRegistry } from './memory.caches.js';
 import { defaultRelationship } from './profile-card.service.js';
 import { quantizeUnitVector, rankHotFacts, type RankedFact } from './ranker.js';
@@ -58,13 +59,17 @@ export interface ForgetMemoryResult {
   readonly deletedIds: readonly string[];
 }
 
-function withFallbackTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+function withLazyFallbackTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  buildFallback: () => T,
+): Promise<T> {
   return new Promise<T>((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        resolve(fallback);
+        resolve(buildFallback());
       }
     }, ms);
     timer.unref();
@@ -80,7 +85,7 @@ function withFallbackTimeout<T>(promise: Promise<T>, ms: number, fallback: T): P
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          resolve(fallback);
+          resolve(buildFallback());
         }
       });
   });
@@ -99,12 +104,100 @@ function toHotEntry(fact: MemoryFact): HotFactEntry {
 }
 
 export class MemoryService {
+  private readonly inflightProfile = new Map<string, Promise<UserMemoryProfile | null>>();
+  private readonly inflightHotIndex = new Map<string, Promise<HotUserIndex>>();
+  private readonly pendingTouches = new Map<string, Set<string>>();
+  private touchTimer: NodeJS.Timeout | null = null;
+  private degradedMode = false;
+
   constructor(
     private readonly repo: IMemoryRepository,
     private readonly embeddings: IEmbeddingPort,
     private readonly caches: MemoryCacheRegistry,
     private readonly reconciler: MemoryReconciler,
   ) {}
+
+  setDegradedMode(degraded: boolean): void {
+    this.degradedMode = degraded;
+  }
+
+  isDegradedMode(): boolean {
+    return this.degradedMode;
+  }
+
+  startTouchFlusher(): void {
+    if (this.touchTimer) return;
+    this.touchTimer = setInterval(() => {
+      void this.flushPendingTouches();
+    }, LIMITS.MEMORY_V2.TOUCH_FLUSH_INTERVAL_MS);
+    this.touchTimer.unref();
+  }
+
+  async stop(): Promise<void> {
+    if (this.touchTimer) {
+      clearInterval(this.touchTimer);
+      this.touchTimer = null;
+    }
+    await this.flushPendingTouches();
+  }
+
+  async flushPendingTouches(): Promise<number> {
+    if (this.pendingTouches.size === 0) return 0;
+    const snapshot = Array.from(this.pendingTouches.entries()).map(([userId, set]) => ({
+      userId,
+      factIds: Array.from(set),
+    }));
+    this.pendingTouches.clear();
+
+    const now = new Date();
+    try {
+      if (this.repo.batchTouchFacts) {
+        await this.repo.batchTouchFacts(snapshot, now);
+      } else {
+        await Promise.all(
+          snapshot.map((entry) =>
+            this.repo.touchFacts(entry.userId, entry.factIds, now).catch(() => undefined),
+          ),
+        );
+      }
+      return snapshot.reduce((acc, e) => acc + e.factIds.length, 0);
+    } catch (err) {
+      logger.debug({ err }, 'Batched touchFacts flush failed');
+      return 0;
+    }
+  }
+
+  private bufferTouchFacts(userId: string, factIds: readonly string[]): void {
+    if (factIds.length === 0) return;
+    let set = this.pendingTouches.get(userId);
+    if (!set) {
+      if (this.pendingTouches.size >= 2_000) return;
+      set = new Set<string>();
+      this.pendingTouches.set(userId, set);
+    }
+    for (const id of factIds) set.add(id);
+  }
+
+  /** Synchronous BM25-lite lexical ranking over cached L1 HotUserIndex (< 0.5ms CPU). */
+  rankCachedHotFactsLexical(ctx: MemoryContext, queryText: string): RankedFact[] {
+    const cached = this.caches.hotIndex.get(ctx.userId);
+    if (!cached || cached.facts.length === 0) return [];
+
+    const visibleEntries: HotFactEntry[] = [];
+    const tagMap = new Map<string, 'from a server' | undefined>();
+    for (const f of cached.facts) {
+      const vis = canReadFact(f.scope, ctx);
+      if (vis.allowed) {
+        visibleEntries.push(f);
+        tagMap.set(f._id, vis.tag);
+      }
+    }
+    if (visibleEntries.length === 0) return [];
+
+    return rankHotFacts(visibleEntries, queryText, null, {
+      finalLimit: LIMITS.MEMORY_V2.DELTA_MAX_FACTS,
+    }).map((r) => ({ ...r, visibilityTag: tagMap.get(r.factId) }));
+  }
 
   async prefetch(req: MemoryPrefetchRequest): Promise<MemoryPrefetchResult> {
     const start = Date.now();
@@ -121,15 +214,41 @@ export class MemoryService {
     }
 
     const timeoutMs = req.timeoutMs ?? LIMITS.MEMORY_V2.PREFETCH_TIMEOUT_MS;
-    const timeoutResult: MemoryPrefetchResult = {
-      profile: this.caches.profileCard.get(req.ctx.userId) ?? null,
-      relationshipMode: relMode,
-      deltaFacts: [],
-      source: 'timeout',
-      elapsedMs: timeoutMs,
-    };
 
-    return withFallbackTimeout(this.runPrefetch(req, start, relMode), timeoutMs, timeoutResult);
+    // Lazy timeout callback computes synchronous BM25-lite lexical fallback over cached hotIndex
+    return withLazyFallbackTimeout(this.runPrefetch(req, start, relMode), timeoutMs, () => {
+      const lexicalFacts = this.rankCachedHotFactsLexical(req.ctx, req.queryText);
+      return {
+        profile: this.caches.profileCard.get(req.ctx.userId) ?? null,
+        relationshipMode: relMode,
+        deltaFacts: lexicalFacts,
+        source: lexicalFacts.length > 0 ? 'lexical_fallback' : 'timeout',
+        elapsedMs: Date.now() - start,
+      };
+    });
+  }
+
+  private async resolveQueryVector(
+    queryText: string,
+  ): Promise<{ floatVec: Float32Array | null; int8Vec: Int8Array | null }> {
+    const trimmed = queryText.trim();
+    if (!trimmed) return { floatVec: null, int8Vec: null };
+
+    const cachedInt8 = this.caches.getCachedQueryEmbedding(trimmed);
+    if (cachedInt8) {
+      return { floatVec: null, int8Vec: cachedInt8 };
+    }
+
+    if (this.degradedMode) {
+      return { floatVec: null, int8Vec: null };
+    }
+
+    const floatVec = await this.embeddings.embedQuery(trimmed).catch(() => null);
+    if (!floatVec) return { floatVec: null, int8Vec: null };
+
+    const int8Vec = quantizeUnitVector(floatVec);
+    this.caches.setCachedQueryEmbedding(trimmed, int8Vec);
+    return { floatVec, int8Vec };
   }
 
   private async runPrefetch(
@@ -137,38 +256,46 @@ export class MemoryService {
     start: number,
     relMode: 'full' | 'tone_only',
   ): Promise<MemoryPrefetchResult> {
-    const [profile, hotIndex, queryVec] = await Promise.all([
+    const [profile, hotIndex, queryEmb] = await Promise.all([
       this.getOrLoadProfile(req.ctx.userId),
       this.getOrLoadHotIndex(req.ctx.userId),
-      req.queryText.trim()
-        ? this.embeddings.embedQuery(req.queryText).catch(() => null)
-        : Promise.resolve(null),
+      this.resolveQueryVector(req.queryText),
     ]);
 
-    const visibleEntries: Array<{ entry: HotFactEntry; tag?: 'from a server' }> = [];
+    const visibleEntries: HotFactEntry[] = [];
+    const tagMap = new Map<string, 'from a server' | undefined>();
     for (const f of hotIndex.facts) {
       const vis = canReadFact(f.scope, req.ctx);
       if (vis.allowed) {
-        visibleEntries.push({ entry: f, tag: vis.tag });
+        visibleEntries.push(f);
+        tagMap.set(f._id, vis.tag);
       }
     }
 
-    const tagMap = new Map(visibleEntries.map((v) => [v.entry._id, v.tag]));
-    const l1Ranked = rankHotFacts(
-      visibleEntries.map((v) => v.entry),
-      req.queryText,
-      queryVec,
-      { finalLimit: LIMITS.MEMORY_V2.DELTA_MAX_FACTS },
-    ).map((r) => ({ ...r, visibilityTag: tagMap.get(r.factId) }));
+    const l1QueryVec = queryEmb.int8Vec ?? queryEmb.floatVec;
+    const l1Ranked = rankHotFacts(visibleEntries, req.queryText, l1QueryVec, {
+      finalLimit: LIMITS.MEMORY_V2.DELTA_MAX_FACTS,
+      centroidIndex: hotIndex.centroidIndex,
+      indexFactPool: hotIndex.facts,
+      isVisible: (f) => tagMap.has(f._id),
+    }).map((r) => ({ ...r, visibilityTag: tagMap.get(r.factId) }));
 
     const topScore = l1Ranked[0]?.score ?? 0;
     let finalFacts: RankedFact[] = l1Ranked;
-    let source: MemoryPrefetchResult['source'] = queryVec ? 'l1_ram' : 'lexical_fallback';
+    let source: MemoryPrefetchResult['source'] = l1QueryVec ? 'l1_ram' : 'lexical_fallback';
 
-    if (queryVec && topScore < LIMITS.MEMORY_V2.L2_FALLBACK_SCORE_THRESHOLD) {
+    // L2 MongoDB $vectorSearch fallback ONLY if L1 top score < 0.55 and not in degraded mode
+    if (
+      !this.degradedMode &&
+      l1QueryVec &&
+      topScore < LIMITS.MEMORY_V2.L2_FALLBACK_SCORE_THRESHOLD
+    ) {
       try {
+        const vectorForAtlas = queryEmb.floatVec
+          ? Array.from(queryEmb.floatVec)
+          : Array.from(l1QueryVec, (v) => v / 127);
         const l2Hits = await this.repo.vectorSearch({
-          queryVector: Array.from(queryVec),
+          queryVector: vectorForAtlas,
           filter: buildVectorScopeFilter(req.ctx, false),
           numCandidates: 60,
           limit: LIMITS.MEMORY_V2.DELTA_MAX_FACTS,
@@ -206,13 +333,10 @@ export class MemoryService {
     }
 
     if (finalFacts.length > 0) {
-      void this.repo
-        .touchFacts(
-          req.ctx.userId,
-          finalFacts.map((f) => f.factId),
-          new Date(),
-        )
-        .catch(() => undefined);
+      this.bufferTouchFacts(
+        req.ctx.userId,
+        finalFacts.map((f) => f.factId),
+      );
     }
 
     return {
@@ -230,9 +354,9 @@ export class MemoryService {
     opts?: { limit?: number; includeArchived?: boolean },
   ): Promise<RankedFact[]> {
     const limit = opts?.limit ?? 8;
-    const [hotIndex, queryVec] = await Promise.all([
+    const [hotIndex, queryEmb] = await Promise.all([
       this.getOrLoadHotIndex(ctx.userId),
-      this.embeddings.embedQuery(query).catch(() => null),
+      this.resolveQueryVector(query),
     ]);
 
     const visibleEntries: HotFactEntry[] = [];
@@ -245,15 +369,24 @@ export class MemoryService {
       }
     }
 
+    const l1QueryVec = queryEmb.int8Vec ?? queryEmb.floatVec;
     const merged = new Map<string, RankedFact>();
-    for (const r of rankHotFacts(visibleEntries, query, queryVec, { finalLimit: limit })) {
+    for (const r of rankHotFacts(visibleEntries, query, l1QueryVec, {
+      finalLimit: limit,
+      centroidIndex: hotIndex.centroidIndex,
+      indexFactPool: hotIndex.facts,
+      isVisible: (f) => tagMap.has(f._id),
+    })) {
       merged.set(r.factId, { ...r, visibilityTag: tagMap.get(r.factId) });
     }
 
-    if (queryVec) {
+    if (!this.degradedMode && l1QueryVec) {
       try {
+        const vectorForAtlas = queryEmb.floatVec
+          ? Array.from(queryEmb.floatVec)
+          : Array.from(l1QueryVec, (v) => v / 127);
         const l2Hits = await this.repo.vectorSearch({
-          queryVector: Array.from(queryVec),
+          queryVector: vectorForAtlas,
           filter: buildVectorScopeFilter(ctx, opts?.includeArchived ?? false),
           numCandidates: 60,
           limit,
@@ -446,27 +579,66 @@ export class MemoryService {
     return all.filter((f) => canReadFact(f.scope, ctx).allowed);
   }
 
+  /** Single-flight cold-load deduplication for L0 UserMemoryProfile. */
   async getOrLoadProfile(userId: string): Promise<UserMemoryProfile | null> {
     const cached = this.caches.profileCard.get(userId);
     if (cached) return cached;
-    const loaded = await this.repo.getProfile(userId);
-    if (loaded) this.caches.profileCard.set(userId, loaded);
-    return loaded;
+
+    const existing = this.inflightProfile.get(userId);
+    if (existing) return existing;
+
+    const p = this.repo
+      .getProfile(userId)
+      .then((loaded) => {
+        if (loaded) this.caches.profileCard.set(userId, loaded);
+        return loaded;
+      })
+      .finally(() => {
+        this.inflightProfile.delete(userId);
+      });
+
+    this.inflightProfile.set(userId, p);
+    return p;
   }
 
+  /** Single-flight cold-load deduplication for L1 HotUserIndex + async centroid build. */
   private async getOrLoadHotIndex(userId: string): Promise<HotUserIndex> {
     const cached = this.caches.hotIndex.get(userId);
     if (cached) return cached;
-    const facts = await this.repo.findActiveHotFacts(
-      userId,
-      LIMITS.MEMORY_V2.L1_MAX_FACTS_PER_USER,
-    );
-    const idx: HotUserIndex = {
-      userId,
-      facts: facts.map(toHotEntry),
-      loadedAt: Date.now(),
-    };
-    this.caches.hotIndex.set(userId, idx);
-    return idx;
+
+    const existing = this.inflightHotIndex.get(userId);
+    if (existing) return existing;
+
+    const p = this.repo
+      .findActiveHotFacts(userId, LIMITS.MEMORY_V2.L1_MAX_FACTS_PER_USER)
+      .then((facts) => {
+        const idx: HotUserIndex = {
+          userId,
+          facts: facts.map(toHotEntry),
+          loadedAt: Date.now(),
+        };
+        this.caches.hotIndex.set(userId, idx);
+        if (!this.degradedMode && idx.facts.length >= LIMITS.MEMORY_V2.KMEANS_MIN_FACTS) {
+          this.scheduleCentroidBuild(idx);
+        }
+        return idx;
+      })
+      .finally(() => {
+        this.inflightHotIndex.delete(userId);
+      });
+
+    this.inflightHotIndex.set(userId, p);
+    return p;
+  }
+
+  private scheduleCentroidBuild(idx: HotUserIndex): void {
+    setImmediate(() => {
+      if (this.degradedMode) return;
+      void buildCentroidIndexAsync(idx.facts)
+        .then((built) => {
+          if (built) idx.centroidIndex = built;
+        })
+        .catch(() => undefined);
+    });
   }
 }

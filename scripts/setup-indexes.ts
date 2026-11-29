@@ -60,6 +60,14 @@ async function main(): Promise<void> {
       .collection('guild_social_edges')
       .createIndex({ guildId: 1, updatedAt: -1 });
 
+    // Short-lived episodic summaries (10-day TTL via expiresAt)
+    await db
+      .collection('memory_episodes')
+      .createIndex({ conversationKey: 1, createdAt: -1 });
+    await db
+      .collection('memory_episodes')
+      .createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
     // 48h TTL strictly on memory_queue
     await db
       .collection('memory_queue')

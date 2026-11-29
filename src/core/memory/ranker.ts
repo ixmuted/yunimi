@@ -1,10 +1,20 @@
 import { LIMITS } from '../../config/limits.config.js';
+import {
+  selectTopClusterFactIndices,
+  type UserCentroidIndex,
+} from './centroid-index.js';
 import type { HotFactEntry } from './memory.caches.js';
 
 export interface RankOptions {
   readonly coarseTopK?: number;
   readonly finalLimit?: number;
   readonly now?: Date;
+  /** Optional 256-d MRL K-means++ centroid index for top-2 cluster pre-filtering. */
+  readonly centroidIndex?: UserCentroidIndex | null;
+  /** Original full facts array when `facts` is a filtered subset, or pass `facts` directly if unfiltered. */
+  readonly indexFactPool?: readonly HotFactEntry[];
+  /** Optional visibility predicate when using `centroidIndex` over `indexFactPool`. */
+  readonly isVisible?: (fact: HotFactEntry) => boolean;
 }
 
 export interface RankedFact {
@@ -120,10 +130,17 @@ export function computeRecencyScore(lastAccessedAt: Date, now: Date = new Date()
   return Math.max(RECENCY_FLOOR, Math.min(1, decayed));
 }
 
+/**
+ * 2-Stage Matryoshka ranker with optional 256-d Int8 K-means++ top-2 cluster pre-filtering:
+ * - Stage 0 (optional): K-means++ top-2 cluster selection (~70-80% less vector math for 64+ facts)
+ * - Stage 1: coarse 256-d int8 cosine -> top 15
+ * - Stage 2: fine 768-d int8 cosine + BM25-lite + importance + recency (0.30 floor)
+ * - Falls back cleanly to lexical + importance + recency if queryEmbedding is null
+ */
 export function rankHotFacts(
   facts: readonly HotFactEntry[],
   queryText: string,
-  queryEmbedding: Float32Array | null,
+  queryEmbedding: Float32Array | Int8Array | null,
   opts: RankOptions = {},
 ): RankedFact[] {
   if (facts.length === 0) return [];
@@ -132,10 +149,10 @@ export function rankHotFacts(
   const finalLimit = opts.finalLimit ?? LIMITS.MEMORY_V2.DELTA_MAX_FACTS;
   const now = opts.now ?? new Date();
   const queryTokens = tokenize(queryText);
-  const avgDocLen =
-    facts.reduce((sum, f) => sum + tokenize(f.text).length, 0) / Math.max(1, facts.length);
 
   if (!queryEmbedding) {
+    const avgDocLen =
+      facts.reduce((sum, f) => sum + tokenize(f.text).length, 0) / Math.max(1, facts.length);
     return facts
       .map((f): RankedFact => {
         const lexicalScore = scoreBm25Lite(queryTokens, f.text, avgDocLen);
@@ -158,9 +175,36 @@ export function rankHotFacts(
       .slice(0, finalLimit);
   }
 
-  const queryInt8 = quantizeUnitVector(queryEmbedding);
+  const queryInt8 =
+    queryEmbedding instanceof Int8Array ? queryEmbedding : quantizeUnitVector(queryEmbedding);
 
-  const coarseScored = facts
+  // Stage 0: Optional K-means++ top-2 cluster pre-filter
+  let candidatePool: readonly HotFactEntry[] = facts;
+  if (opts.centroidIndex && opts.centroidIndex.clusters.length > 0) {
+    const sourcePool = opts.indexFactPool ?? facts;
+    const idxs = selectTopClusterFactIndices(
+      opts.centroidIndex,
+      queryInt8,
+      LIMITS.MEMORY_V2.KMEANS_TOP_CLUSTERS,
+    );
+    const filtered: HotFactEntry[] = [];
+    for (const fi of idxs) {
+      const f = sourcePool[fi];
+      if (!f) continue;
+      if (opts.isVisible && !opts.isVisible(f)) continue;
+      filtered.push(f);
+    }
+    if (filtered.length > 0) {
+      candidatePool = filtered;
+    }
+  }
+
+  const avgDocLen =
+    candidatePool.reduce((sum, f) => sum + tokenize(f.text).length, 0) /
+    Math.max(1, candidatePool.length);
+
+  // Stage 1: 256-d coarse funnel
+  const coarseScored = candidatePool
     .map((f) => ({
       fact: f,
       coarse: f.embInt8 ? cosineInt8(queryInt8, f.embInt8, MRL_COARSE_DIMS) : 0,
@@ -168,6 +212,7 @@ export function rankHotFacts(
     .sort((a, b) => b.coarse - a.coarse)
     .slice(0, coarseTopK);
 
+  // Stage 2: 768-d fine rescore + hybrid blend
   return coarseScored
     .map(({ fact }): RankedFact => {
       const semanticScore = fact.embInt8

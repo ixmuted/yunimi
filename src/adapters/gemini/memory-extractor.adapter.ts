@@ -31,7 +31,8 @@ Rules:
 2. Extract memberFacts & socialEdges ONLY when extractGuildSocial=true in a public guild channel; NEVER include DM or private real-world details.
 3. Distinguish playful_roasting from active_beef; emit makeup + resolved_conflict when arguing users joke or reconcile.
 4. NEVER store government IDs, financial accounts, passwords, API keys, immigration/criminal records, or exact home addresses.
-Return JSON with keys: userFacts, relationshipDelta, guildFacts, memberFacts, socialEdges.`;
+5. If the batch covers an ongoing task, problem, or discussion, emit an optional "episodeSummary": { summary: string (2-3 sentences, <= 400 chars), topics: string[] (<= 5 short keywords) } capturing what was worked on and where it left off; omit for trivial small talk.
+Return JSON with keys: userFacts, relationshipDelta, guildFacts, memberFacts, socialEdges, episodeSummary.`;
 
 export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
   private readonly mode: 'gemma' | 'batch';
@@ -114,6 +115,17 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
         guildFacts: Array.isArray(parsed.guildFacts) ? parsed.guildFacts : [],
         memberFacts: Array.isArray(parsed.memberFacts) ? parsed.memberFacts : [],
         socialEdges: Array.isArray(parsed.socialEdges) ? parsed.socialEdges : [],
+        episodeSummary:
+          parsed.episodeSummary &&
+          typeof parsed.episodeSummary.summary === 'string' &&
+          parsed.episodeSummary.summary.trim().length > 0
+            ? {
+                summary: parsed.episodeSummary.summary.trim().slice(0, 420),
+                topics: Array.isArray(parsed.episodeSummary.topics)
+                  ? parsed.episodeSummary.topics.map(String).slice(0, 5)
+                  : [],
+              }
+            : undefined,
       };
     } catch (err) {
       logger.warn({ err, mode: this.mode }, 'Memory batch extraction failed');

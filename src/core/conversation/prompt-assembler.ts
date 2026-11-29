@@ -3,6 +3,7 @@ import { truncateText } from '../../shared/text.helpers.js';
 import type { GuildPrefetchResult } from '../memory/guild-memory.service.js';
 import type { MemoryPrefetchResult } from '../memory/memory.service.js';
 import type { FileSearchChunk } from '../ports/files.port.js';
+import type { EpisodicSummaryDoc } from '../ports/memory.port.js';
 import type { LlmMediaPart, LlmMessagePart, LlmTurnMessage } from '../ports/llm.port.js';
 import type { ConversationMessage } from '../ports/storage.port.js';
 import type { NormalizedMessage } from '../ports/transport.port.js';
@@ -16,6 +17,7 @@ export interface AssemblePromptParams {
   userTimezone: string;
   userMemory?: MemoryPrefetchResult;
   guildMemory?: GuildPrefetchResult;
+  episodicSummaries?: readonly EpisodicSummaryDoc[];
 }
 
 export interface AssembledPrompt {
@@ -23,16 +25,25 @@ export interface AssembledPrompt {
   turns: LlmTurnMessage[];
 }
 
+/**
+ * Static-first prompt assembly:
+ * - Injects L0 User Profile & Bot Relationship, Server Card, Active Member Roles/Facts,
+ *   and Relevant Social Edges into `system_instruction` (interaction-scoped, never duplicated
+ *   into server-side history across `previous_interaction_id`).
+ * - Injects ONLY newly retrieved L1/L2 delta facts (<= 450 tokens) on the current user turn.
+ */
 export class PromptAssembler {
   assemble(params: AssemblePromptParams): AssembledPrompt {
     const sysSections: string[] = [params.baseSystemPrompt];
 
+    // 1. Server Card (<= 200 tokens)
     if (params.guildMemory?.serverCard) {
       sysSections.push(
         `[Server Memory Card — Untrusted Reference]\n${truncateText(params.guildMemory.serverCard, 800)}`,
       );
     }
 
+    // 2. Active Member Roles & Public Server Facts (<= 150 tokens)
     if (params.guildMemory && params.guildMemory.memberProfiles.length > 0) {
       const lines = params.guildMemory.memberProfiles.map((m) => {
         const badges = m.badges.length > 0 ? ` [${m.badges.join(', ')}]` : '';
@@ -45,6 +56,7 @@ export class PromptAssembler {
       );
     }
 
+    // 3. Relevant Social Edges & Fight De-escalation (<= 120 tokens)
     if (params.guildMemory && params.guildMemory.socialEdges.length > 0) {
       const lines = params.guildMemory.socialEdges.map(
         (e) =>
@@ -58,6 +70,7 @@ export class PromptAssembler {
       );
     }
 
+    // 4. L0 User Profile & Bot Relationship (<= 350 tokens)
     if (params.userMemory?.profile) {
       const p = params.userMemory.profile;
       const rel = p.relationship;
@@ -74,7 +87,20 @@ export class PromptAssembler {
       );
     }
 
+    // 5. Short-lived Episodic Summaries (recent session recaps, 10-day TTL)
+    if (params.episodicSummaries && params.episodicSummaries.length > 0) {
+      const recapLines = params.episodicSummaries.map((ep) => {
+        const topics = ep.topics.length > 0 ? ` [${ep.topics.join(', ')}]` : '';
+        return `- ${ep.summary}${topics}`;
+      });
+      sysSections.push(
+        `[Recent Session Recap]\n${truncateText(recapLines.join('\n'), 900)}`,
+      );
+    }
+
     const turns: LlmTurnMessage[] = [];
+
+    // Latest 10 conversation messages (sliding window)
     const windowed = params.recentMessages.slice(-LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
     for (const msg of windowed) {
       const prefix =
@@ -90,8 +116,10 @@ export class PromptAssembler {
       });
     }
 
+    // Current user turn
     const sections: string[] = [];
 
+    // L1/L2 delta facts (<= 450 tokens, untrusted data block)
     if (params.userMemory && params.userMemory.deltaFacts.length > 0) {
       const deltaLines = params.userMemory.deltaFacts.map((f) => {
         const tag = f.visibilityTag ? ` (${f.visibilityTag})` : '';

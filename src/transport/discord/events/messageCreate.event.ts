@@ -10,6 +10,8 @@ export interface MessageCreateDeps {
   settingsService: EffectiveSettingsService;
   userQueue: UserQueueService;
   presenter: DiscordStreamPresenter;
+  /** Optional synchronous rate-limit pre-check to shed event-storm traffic before normalization. */
+  isUserRateLimited?: (userId: string) => boolean;
 }
 
 export function registerMessageCreateEvent(
@@ -17,6 +19,9 @@ export function registerMessageCreateEvent(
   deps: MessageCreateDeps,
 ): void {
   client.on(Events.MessageCreate, (message: Message) => {
+    // Synchronous fast-path reject BEFORE allocating any Promises or normalized objects
+    if (message.author.bot || message.system) return;
+    if (deps.isUserRateLimited?.(message.author.id)) return;
     void handleIncomingMessage(client, message, deps);
   });
 }
@@ -26,8 +31,6 @@ async function handleIncomingMessage(
   message: Message,
   deps: MessageCreateDeps,
 ): Promise<void> {
-  if (message.author.bot || message.system) return;
-
   const botId = client.user?.id;
   const isDm = !message.guildId;
   const isMentioned = Boolean(botId && message.mentions.users.has(botId));
@@ -41,11 +44,16 @@ async function handleIncomingMessage(
   let shouldRespond = isDm || isMentioned || isReplyToBot;
 
   if (!shouldRespond && message.guildId) {
-    const [effective, isContinuousChannel] = await Promise.all([
-      deps.settingsService.resolveEffectiveSettings(message.author.id, message.guildId),
-      deps.settingsService.isContinuousChannel(message.guildId, message.channelId),
-    ]);
-    shouldRespond = isContinuousChannel && effective.continuousReply;
+    const isContinuousChannel = await deps.settingsService.isContinuousChannel(
+      message.guildId,
+      message.channelId,
+    );
+    if (!isContinuousChannel) return;
+    const effective = await deps.settingsService.resolveEffectiveSettings(
+      message.author.id,
+      message.guildId,
+    );
+    shouldRespond = effective.continuousReply;
   }
 
   if (!shouldRespond) return;

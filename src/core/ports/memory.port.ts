@@ -233,6 +233,10 @@ export interface IMemoryRepository {
     >,
   ): Promise<void>;
   touchFacts(userId: string, factIds: readonly string[], accessedAt: Date): Promise<void>;
+  batchTouchFacts?(
+    entries: readonly { userId: string; factIds: readonly string[] }[],
+    accessedAt: Date,
+  ): Promise<void>;
   countActiveFacts(userId: string): Promise<number>;
   markArchivedBatch(
     userId: string,
@@ -323,12 +327,38 @@ export interface BatchExtractionInput {
   readonly extractGuildSocial: boolean;
 }
 
+export interface ExtractedEpisodeSummary {
+  readonly summary: string;
+  readonly topics: readonly string[];
+}
+
+export interface EpisodicSummaryDoc {
+  readonly _id: string;
+  readonly conversationKey: string;
+  readonly userId: string;
+  readonly guildId: string | null;
+  readonly summary: string;
+  readonly topics: readonly string[];
+  readonly createdAt: Date;
+  readonly expiresAt: Date;
+}
+
+export interface IEpisodicRepository {
+  insertEpisode(doc: EpisodicSummaryDoc): Promise<void>;
+  findRecentByConversation(
+    conversationKey: string,
+    limit: number,
+    now?: Date,
+  ): Promise<EpisodicSummaryDoc[]>;
+}
+
 export interface BatchExtractionResult {
   readonly userFacts: readonly ExtractedFactCandidate[];
   readonly relationshipDelta?: RelationshipDelta;
   readonly guildFacts: readonly Pick<GuildSharedFact, 'text' | 'category'>[];
   readonly memberFacts: readonly MemberFactCandidate[];
   readonly socialEdges: readonly SocialEdgeCandidate[];
+  readonly episodeSummary?: ExtractedEpisodeSummary;
 }
 
 export interface GrayZonePair {

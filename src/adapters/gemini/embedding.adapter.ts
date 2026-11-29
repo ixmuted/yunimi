@@ -7,15 +7,22 @@ import { GeminiKeyPool } from './key-pool.js';
 
 /**
  * Gemini Embedding 2 Matryoshka adapter (`outputDimensionality: 768`, auto-normalized).
- * Rotates automatically across all healthy keys in GeminiKeyPool without ever changing
- * the embedding model (preserving vector space compatibility).
+ * - Rotates automatically across all healthy keys in GeminiKeyPool.
+ * - Enforces MAX_CONCURRENT_EMBEDDINGS (8) semaphore with fast-fail timeout on embedQuery
+ *   so bursts gracefully fall back to L1 lexical ranking instead of piling up Promises.
  */
 export class GeminiEmbeddingAdapter implements IEmbeddingPort {
   public readonly model = MODELS.EMBEDDING;
   public readonly dimensions = LIMITS.MEMORY_V2.EMBEDDING_DIM;
   private readonly pool: GeminiKeyPool;
+  private readonly maxConcurrent: number;
+  private activeCalls = 0;
+  private readonly waiters: Array<() => void> = [];
 
-  constructor(clientOrPool: GoogleGenAI | GeminiKeyPool) {
+  constructor(
+    clientOrPool: GoogleGenAI | GeminiKeyPool,
+    maxConcurrent: number = LIMITS.MEMORY_V2.MAX_CONCURRENT_EMBEDDINGS,
+  ) {
     this.pool =
       clientOrPool instanceof GeminiKeyPool
         ? clientOrPool
@@ -23,11 +30,56 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
             apiKeys: ['injected-single-client'],
             clientFactory: () => clientOrPool,
           });
+    this.maxConcurrent = maxConcurrent;
+  }
+
+  private async acquireSlot(timeoutMs?: number): Promise<boolean> {
+    if (this.activeCalls < this.maxConcurrent) {
+      this.activeCalls += 1;
+      return true;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const wake = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        this.activeCalls += 1;
+        resolve(true);
+      };
+      this.waiters.push(wake);
+
+      const timer =
+        timeoutMs !== undefined
+          ? setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              const idx = this.waiters.indexOf(wake);
+              if (idx >= 0) this.waiters.splice(idx, 1);
+              resolve(false);
+            }, timeoutMs)
+          : null;
+      timer?.unref();
+    });
+  }
+
+  private releaseSlot(): void {
+    this.activeCalls = Math.max(0, this.activeCalls - 1);
+    const next = this.waiters.shift();
+    if (next) next();
   }
 
   async embedQuery(text: string): Promise<Float32Array | null> {
     const trimmed = text.trim();
     if (!trimmed) return null;
+
+    const acquired = await this.acquireSlot(LIMITS.MEMORY_V2.PREFETCH_TIMEOUT_MS);
+    if (!acquired) {
+      logger.debug('embedQuery fast-failed on concurrency semaphore; falling back to lexical');
+      return null;
+    }
+
     try {
       const content: Content = {
         parts: [{ text: `task: search result | query: ${trimmed}` }],
@@ -47,6 +99,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
     } catch (err) {
       logger.debug({ err }, 'embedQuery failed; caller will use lexical fallback');
       return null;
+    } finally {
+      this.releaseSlot();
     }
   }
 
@@ -55,6 +109,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
   ): Promise<ReadonlyMap<string, Float32Array>> {
     const out = new Map<string, Float32Array>();
     if (inputs.length === 0) return out;
+
+    await this.acquireSlot();
 
     const contents: Content[] = inputs.map((item) => ({
       parts: [
@@ -83,6 +139,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
       }
     } catch (err) {
       logger.warn({ err, count: inputs.length }, 'embedDocuments batch failed');
+    } finally {
+      this.releaseSlot();
     }
 
     return out;

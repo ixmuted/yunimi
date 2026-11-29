@@ -23,6 +23,8 @@ export interface HealthStatsSnapshot {
   watchdog: {
     state: WatchdogState;
     mediaUploadsPaused: boolean;
+    degradedMode?: boolean;
+    eventLoopP99Ms?: number;
   };
   keyPool?: KeyPoolHealthSnapshot;
 }

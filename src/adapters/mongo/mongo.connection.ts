@@ -14,9 +14,10 @@ export class MongoConnection {
   async connect(): Promise<void> {
     try {
       this.client = new MongoClient(this.uri, {
-        maxPoolSize: 10,
-        minPoolSize: 1,
-        serverSelectionTimeoutMS: 5_000,
+        maxPoolSize: 20,
+        minPoolSize: 2,
+        maxIdleTimeMS: 30_000,
+        serverSelectionTimeoutMS: 3_000,
         socketTimeoutMS: 10_000,
         connectTimeoutMS: 5_000,
       });
