@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Typecheck & Build
+        run: npm run typecheck && npm run build
+
+      - name: Run Modular Test Suites
+        run: npm test
+
+      - name: Hexagonal & Async Checks
+        run: |
+          if grep -rnE "from ['\"](discord\.js|mongodb|@google/genai)['\"]" src/core/; then
+            echo "ERROR: Framework import found in src/core/"
+            exit 1
+          fi
+          if grep -rnE "(readFileSync|writeFileSync|existsSync|readdirSync|statSync|mkdirSync)" src/; then
+            echo "ERROR: Synchronous fs call found in src/"
+            exit 1
+          fi

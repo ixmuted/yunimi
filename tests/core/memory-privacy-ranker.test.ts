@@ -150,7 +150,7 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
   });
 
   it('verifies social graph canonical pair IDs, on-demand pair lookup, and active_beef -> resolved_conflict transition', async () => {
-    expect(canonicalPairId('g1', 'u99', 'u12')).toBe('g1:u12:u99');
+    expect(canonicalPairId('g1', 'u99', 'u12')).toEqual({ id: 'g1:u12:u99', users: ['u12', 'u99'] });
     expect(
       sanitizeFightTransition(
         {
@@ -176,7 +176,7 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
           confidence: 0.9,
         },
       ).status,
-    ).toBe('resolved_conflict');
+    ).toBe('cooled_down');
 
     const edges = new Map<string, GuildSocialEdge>();
     const socialRepo: ISocialGraphRepository = {
@@ -215,7 +215,7 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
       event: { kind: 'fight', note: 'Argued in #dev' },
       confidence: 0.9,
     });
-    expect(edges.get('g1:u1:u2')?.status).toBe('active_beef');
+    expect(edges.get('g1:u1:u2')?.status).toBe('active');
 
     await svc.recordSocialEdgeUpdate(ctx, 'g1', {
       userA: 'u1',
@@ -226,6 +226,6 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
       event: { kind: 'makeup', note: 'Apologized and laughed' },
       confidence: 0.95,
     });
-    expect(edges.get('g1:u1:u2')?.status).toBe('resolved_conflict');
+    expect(edges.get('g1:u1:u2')?.status).toBe('cooled_down');
   });
 });

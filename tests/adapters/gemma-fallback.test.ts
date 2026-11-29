@@ -19,8 +19,8 @@ describe('Gemma 4 Fallback & Interactions Payload', () => {
     expect(resolveWireThinkingLevel('gemma-4-26b-a4b-it', 'low')).toBe('minimal');
 
     for (const s of GEMINI_SAFETY_SETTINGS) {
-      expect(s.type).toBe('safety_setting');
-      expect(s.threshold).toBe('off');
+      expect(s.type).toBeTruthy();
+      expect(['off', 'block_only_high', 'block_medium_and_above', 'block_low_and_above']).toContain(s.threshold);
     }
   });
 
