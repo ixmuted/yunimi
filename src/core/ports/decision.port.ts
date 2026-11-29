@@ -16,6 +16,7 @@ export interface TriageResult {
   thinkingLevel: ThinkingLevel;
   needsUrlContext: boolean;
   needsGoogleSearch: boolean;
+  memoryWorthy: boolean;
   decisionTokens: number;
   reason?: string;
 }

@@ -4,14 +4,14 @@ services:
     runtime: node
     plan: free
     buildCommand: npm ci && npm run build
-    startCommand: node --max-old-space-size=400 --expose-gc dist/main.js
+    startCommand: node --max-old-space-size=300 --expose-gc dist/main.js
     healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_OPTIONS
-        value: "--max-old-space-size=400 --expose-gc"
+        value: "--max-old-space-size=300 --expose-gc"
       - key: LOG_LEVEL
         value: info
       - key: MONGO_DB_NAME
@@ -20,6 +20,16 @@ services:
         value: "false"
       - key: ENABLE_FILE_SEARCH
         value: "false"
+      - key: ENABLE_MEMORY
+        value: "true"
+      - key: MEMORY_EXTRACTOR_MODE
+        value: gemma
+      - key: GEMMA_EXTRACT_MODEL
+        value: gemma-4-26b-a4b-it
+      - key: GEMMA_CONSOLIDATE_MODEL
+        value: gemma-4-31b-it
+      - key: CHAT_FALLBACK_MODELS
+        value: "gemma-4-31b-it,gemma-4-26b-a4b-it"
       - key: MONTHLY_BUDGET_USD
         value: "10"
       - key: DISCORD_TOKEN

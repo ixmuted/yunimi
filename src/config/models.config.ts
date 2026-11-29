@@ -1,10 +1,22 @@
 export const MODELS = {
   PRIMARY: 'gemini-4-hydrogen',
+  GEMMA_31B: 'gemma-4-31b-it',
+  GEMMA_26B: 'gemma-4-26b-a4b-it',
   DECISION: 'gemini-decision-1',
   EMBEDDING: 'gemini-embedding-2',
 } as const;
 
 export type ModelId = (typeof MODELS)[keyof typeof MODELS];
+export type ChatModelId =
+  | typeof MODELS.PRIMARY
+  | typeof MODELS.GEMMA_31B
+  | typeof MODELS.GEMMA_26B;
+
+export const DEFAULT_CHAT_FALLBACK_CHAIN: readonly ChatModelId[] = [
+  MODELS.PRIMARY,
+  MODELS.GEMMA_31B,
+  MODELS.GEMMA_26B,
+] as const;
 
 export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -14,6 +26,23 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = [
   'high',
   'xhigh',
 ] as const;
+
+/** Everything runs on low thinking (translated to 'minimal' for Gemma 4 models). */
+export const FORCED_THINKING_LEVEL: ThinkingLevel = 'low';
+
+export function isGemmaModel(model: string): boolean {
+  return model.startsWith('gemma-');
+}
+
+export function resolveWireThinkingLevel(
+  model: string,
+  requested: ThinkingLevel = FORCED_THINKING_LEVEL,
+): 'minimal' | ThinkingLevel {
+  if (isGemmaModel(model)) {
+    return requested === 'high' || requested === 'xhigh' ? 'high' : 'minimal';
+  }
+  return requested;
+}
 
 export interface ModelPricingRate {
   readonly inputPer1M: number;
@@ -26,6 +55,16 @@ export const MODEL_PRICING: Readonly<Record<ModelId, ModelPricingRate>> = {
     inputPer1M: 1.5,
     cachedInputPer1M: 0.075,
     outputPer1M: 7.5,
+  },
+  [MODELS.GEMMA_31B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GEMMA_26B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
   },
   [MODELS.DECISION]: {
     inputPer1M: 0.1,

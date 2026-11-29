@@ -35,6 +35,22 @@ export const envSchema = z.object({
   ENABLE_GOOGLE_SEARCH: booleanEnv(false),
   ENABLE_FILE_SEARCH: booleanEnv(false),
   FILE_SEARCH_STORE_NAME: optionalNonEmptyString,
+  PRIMARY_CHAT_MODEL: z
+    .enum(['gemini-4-hydrogen', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it'])
+    .default('gemini-4-hydrogen'),
+  CHAT_FALLBACK_MODELS: z
+    .string()
+    .default('gemma-4-31b-it,gemma-4-26b-a4b-it')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ENABLE_MEMORY: booleanEnv(true),
+  MEMORY_EXTRACTOR_MODE: z.enum(['gemma', 'batch']).default('gemma'),
+  GEMMA_EXTRACT_MODEL: z.string().trim().min(1).default('gemma-4-26b-a4b-it'),
+  GEMMA_CONSOLIDATE_MODEL: z.string().trim().min(1).default('gemma-4-31b-it'),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),

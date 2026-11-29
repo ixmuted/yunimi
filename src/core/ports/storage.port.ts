@@ -15,11 +15,24 @@ export interface UserSettings {
   timezone: string;
   responseFormat: ResponseFormat;
   continuousReply: boolean;
+  memoryEnabled: boolean;
+  memoryIncludeSensitive: boolean;
+  memoryShowFooter: boolean;
+  memoryVersion: number;
   updatedAt: Date;
 }
 
 export type UserSettingsPatch = Partial<
-  Pick<UserSettings, 'timezone' | 'responseFormat' | 'continuousReply'>
+  Pick<
+    UserSettings,
+    | 'timezone'
+    | 'responseFormat'
+    | 'continuousReply'
+    | 'memoryEnabled'
+    | 'memoryIncludeSensitive'
+    | 'memoryShowFooter'
+    | 'memoryVersion'
+  >
 >;
 
 export interface GuildSettings {
@@ -30,6 +43,8 @@ export interface GuildSettings {
   allowedChannels: string[];
   continuousChannels: string[];
   dailyQuotaLimit?: number;
+  memoryAllowed: boolean;
+  serverMemoryEnabled: boolean;
   updatedAt: Date;
 }
 
@@ -41,6 +56,8 @@ export type GuildSettingsPatch = Partial<
     | 'allowedChannels'
     | 'continuousChannels'
     | 'dailyQuotaLimit'
+    | 'memoryAllowed'
+    | 'serverMemoryEnabled'
   >
 >;
 

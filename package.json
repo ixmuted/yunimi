@@ -1,14 +1,14 @@
 {
   "name": "yunimi",
   "version": "1.0.0",
-  "description": "Discord AI bot built with TypeScript, Gemini 4 Hydrogen, Decision 1, and Embedding 2",
+  "description": "Discord AI bot built with TypeScript, Gemini 4 Hydrogen, Gemma 4 fallback, Decision 1, Embedding 2, and MongoDB Vector Search",
   "type": "module",
   "engines": {
     "node": ">=24.17.0"
   },
   "scripts": {
     "build": "tsc",
-    "start": "node --max-old-space-size=400 --expose-gc dist/main.js",
+    "start": "node --max-old-space-size=300 --expose-gc dist/main.js",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

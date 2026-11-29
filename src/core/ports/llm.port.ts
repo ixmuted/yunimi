@@ -81,6 +81,7 @@ export interface LlmCreateParams {
   model?: ModelId;
   systemInstruction: string;
   input: LlmTurnMessage[];
+  statelessFallbackInput?: LlmTurnMessage[];
   previousInteractionId?: string;
   tools?: ToolDeclaration[];
   enableUrlContext?: boolean;
@@ -96,6 +97,7 @@ export interface LlmCreateParams {
 
 export interface LlmInteractionResult {
   interactionId: string;
+  modelUsed: ModelId;
   text: string;
   toolCalls: LlmToolCall[];
   citations: LlmCitation[];

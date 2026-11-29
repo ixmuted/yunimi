@@ -30,4 +30,5 @@ export const SAFETY_ERROR_CODES: ReadonlySet<string> = new Set([
   'prohibited_content',
   'blocklist',
   'recitation',
+  'spii',
 ]);

@@ -1,4 +1,5 @@
 import type { LlmCitation } from './llm.port.js';
+import type { LiveMemberRoles } from './memory.port.js';
 import type { ResponseFormat } from './storage.port.js';
 
 export type NormalizedMediaKind =
@@ -55,6 +56,8 @@ export interface NormalizedMessage {
   content: string;
   cleanContent: string;
   mentionsBlock?: string;
+  mentionedUserIds: string[];
+  liveRoles: LiveMemberRoles[];
   replyContext?: NormalizedReplyContext;
   forwards: NormalizedForwardContext[];
   pollText?: string;
