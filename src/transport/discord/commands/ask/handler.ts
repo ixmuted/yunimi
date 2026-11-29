@@ -31,6 +31,8 @@ export async function handleAskCommand(
     timestampIso: interaction.createdAt.toISOString(),
     content: prompt,
     cleanContent: prompt,
+    mentionedUserIds: [],
+    liveRoles: [],
     forwards: [],
     media: [],
     skippedMediaCount: 0,

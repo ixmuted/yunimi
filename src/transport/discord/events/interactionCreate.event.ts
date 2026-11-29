@@ -1,9 +1,13 @@
 import { Events, type Client, type Interaction } from 'discord.js';
+import type { GuildMemoryService } from '../../../core/memory/guild-memory.service.js';
+import type { MemoryService } from '../../../core/memory/memory.service.js';
 import type { MessageOrchestrator } from '../../../core/pipeline/message-orchestrator.js';
 import type { EffectiveSettingsService } from '../../../core/settings/effective-settings.service.js';
 import { logger } from '../../../shared/logger.js';
 import { buildErrorCard, v2EphemeralFlags } from '../../../shared/ui.helpers.js';
 import { handleAskCommand } from '../commands/ask/handler.js';
+import { handleMemoryCommand } from '../commands/memory/handler.js';
+import { handleServerMemoryCommand } from '../commands/server-memory/handler.js';
 import { handleSettingsCommand } from '../commands/settings/handler.js';
 import { handleTimezoneCommand } from '../commands/timezone/handler.js';
 import {
@@ -18,6 +22,8 @@ export interface InteractionCreateDeps {
   orchestrator: MessageOrchestrator;
   settingsService: EffectiveSettingsService;
   settingsUiDeps: SettingsUiDeps;
+  memoryService?: MemoryService;
+  guildMemoryService?: GuildMemoryService;
 }
 
 export function registerInteractionCreateEvent(
@@ -44,6 +50,16 @@ async function routeInteraction(
           return;
         case 'settings':
           await handleSettingsCommand(interaction, deps.settingsUiDeps);
+          return;
+        case 'memory':
+          if (deps.memoryService) {
+            await handleMemoryCommand(interaction, deps.memoryService);
+          }
+          return;
+        case 'server-memory':
+          if (deps.guildMemoryService) {
+            await handleServerMemoryCommand(interaction, deps.guildMemoryService);
+          }
           return;
         default:
           return;

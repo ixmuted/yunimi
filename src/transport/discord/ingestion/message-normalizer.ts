@@ -1,4 +1,13 @@
-import type { Message } from 'discord.js';
+import {
+  PermissionFlagsBits,
+  type GuildMember,
+  type Message,
+} from 'discord.js';
+import { LIMITS } from '../../../config/limits.config.js';
+import type {
+  GuildMemberBadge,
+  LiveMemberRoles,
+} from '../../../core/ports/memory.port.js';
 import type { NormalizedMessage } from '../../../core/ports/transport.port.js';
 import { sanitizeUserText } from '../../../shared/text.helpers.js';
 import {
@@ -20,6 +29,35 @@ function serializePoll(message: Message): string | undefined {
     (a) => `- ${a.text ?? 'Option'} (${a.voteCount} votes)`,
   );
   return [`[Poll: ${q}]`, ...options].join('\n');
+}
+
+function extractLiveMemberRoles(member: GuildMember): LiveMemberRoles {
+  const guildOwnerId = member.guild.ownerId;
+  const badges: GuildMemberBadge[] = [];
+
+  if (member.id === guildOwnerId) badges.push('Owner');
+  if (member.permissions.has(PermissionFlagsBits.Administrator)) badges.push('Admin');
+  else if (
+    member.permissions.has(PermissionFlagsBits.ManageGuild) ||
+    member.permissions.has(PermissionFlagsBits.ModerateMembers) ||
+    member.permissions.has(PermissionFlagsBits.ManageMessages)
+  ) {
+    badges.push('Mod');
+  }
+  if (member.premiumSinceTimestamp) badges.push('Booster');
+
+  const roles = Array.from(member.roles.cache.values())
+    .filter((r) => r.id !== member.guild.id)
+    .sort((a, b) => b.position - a.position)
+    .slice(0, LIMITS.MEMORY_V2.MAX_MEMBER_ROLES)
+    .map((r) => r.name);
+
+  return {
+    userId: member.id,
+    displayName: member.displayName,
+    roles,
+    badges,
+  };
 }
 
 export class DiscordMessageNormalizer {
@@ -76,6 +114,23 @@ export class DiscordMessageNormalizer {
     ].join(' ');
     const detectedUrls = Array.from(new Set(allTextForUrls.match(URL_RE) ?? []));
 
+    const mentionedUserIds = Array.from(message.mentions.users.keys()).filter(
+      (id) => id !== botUserId && id !== message.author.id,
+    );
+
+    const liveRolesMap = new Map<string, LiveMemberRoles>();
+    if (message.member) {
+      liveRolesMap.set(message.member.id, extractLiveMemberRoles(message.member));
+    }
+    if (message.mentions.members) {
+      for (const m of message.mentions.members.values()) {
+        if (m.id === botUserId || liveRolesMap.size >= LIMITS.MEMORY_V2.MAX_PREFETCH_MEMBERS) {
+          continue;
+        }
+        liveRolesMap.set(m.id, extractLiveMemberRoles(m));
+      }
+    }
+
     const authorName =
       message.member?.displayName ??
       message.author.displayName ??
@@ -94,6 +149,8 @@ export class DiscordMessageNormalizer {
       content: sanitizeUserText(message.content),
       cleanContent: sanitizeUserText(mentions.cleanedText),
       mentionsBlock: mentions.mentionsReferenceBlock || undefined,
+      mentionedUserIds,
+      liveRoles: Array.from(liveRolesMap.values()),
       replyContext: replyChain
         ? {
             messageId: replyChain.messageId,

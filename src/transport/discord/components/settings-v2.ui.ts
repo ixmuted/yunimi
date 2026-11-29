@@ -5,7 +5,6 @@ import {
   ChannelSelectMenuBuilder,
   ChannelType,
   ContainerBuilder,
-  MessageFlags,
   ModalBuilder,
   SectionBuilder,
   SeparatorBuilder,
@@ -18,6 +17,7 @@ import {
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
 } from 'discord.js';
+import type { MemoryService } from '../../../core/memory/memory.service.js';
 import type { IConversationRepository } from '../../../core/ports/storage.port.js';
 import type { DailyQuotaService } from '../../../core/quota/daily-quota.service.js';
 import type { EffectiveSettingsService } from '../../../core/settings/effective-settings.service.js';
@@ -36,10 +36,14 @@ export const SETTINGS_CUSTOM_IDS = {
   USER_FMT_TEXT: 'yunimi:u:fmt_text',
   USER_FMT_V2: 'yunimi:u:fmt_v2',
   USER_CONT_TOGGLE: 'yunimi:u:cont_toggle',
+  USER_MEM_TOGGLE: 'yunimi:u:mem_toggle',
+  USER_MEM_WIPE_ASK: 'yunimi:u:mem_wipe_ask',
+  USER_MEM_WIPE_CONFIRM: 'yunimi:u:mem_wipe_confirm',
   USER_CLEAR_ASK: 'yunimi:u:clear_ask',
   USER_CLEAR_CONFIRM: 'yunimi:u:clear_confirm',
 
   SERVER_OVERRIDE_TOGGLE: 'yunimi:s:override_toggle',
+  SERVER_MEM_TOGGLE: 'yunimi:s:mem_toggle',
   SERVER_FMT_TEXT: 'yunimi:s:fmt_text',
   SERVER_FMT_V2: 'yunimi:s:fmt_v2',
   SERVER_ALLOWED_CH: 'yunimi:s:allowed_ch',
@@ -52,13 +56,14 @@ export interface SettingsUiDeps {
   settingsService: EffectiveSettingsService;
   quotaService: DailyQuotaService;
   conversationRepo: IConversationRepository;
+  memoryService?: MemoryService;
 }
 
 export async function renderUserSettingsContainer(
   userId: string,
   guildId: string | null,
   deps: SettingsUiDeps,
-  confirmClear = false,
+  opts: { confirmClear?: boolean; confirmMemWipe?: boolean } = {},
 ): Promise<ContainerBuilder> {
   const [user, guild, quota] = await Promise.all([
     deps.settingsService.getUserSettings(userId),
@@ -80,9 +85,7 @@ export async function renderUserSettingsContainer(
     .addSectionComponents(
       new SectionBuilder()
         .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(
-            `**Timezone**\nCurrent: \`${user.timezone}\``,
-          ),
+          new TextDisplayBuilder().setContent(`**Timezone**\nCurrent: \`${user.timezone}\``),
         )
         .setButtonAccessory(
           new ButtonBuilder()
@@ -95,7 +98,21 @@ export async function renderUserSettingsContainer(
       new SectionBuilder()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
-            `**Continuous Reply**\nStatus: **${user.continuousReply ? 'ON' : 'OFF'}** *(participate without ping in continuous channels)*`,
+            `**Long-Term Memory**\nStatus: **${user.memoryEnabled ? 'ON' : 'OFF'}** *(opt-in personal memory & bot relationship)*`,
+          ),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE)
+            .setLabel(user.memoryEnabled ? 'Turn OFF' : 'Turn ON')
+            .setStyle(user.memoryEnabled ? ButtonStyle.Success : ButtonStyle.Secondary),
+        ),
+    )
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            `**Continuous Reply**\nStatus: **${user.continuousReply ? 'ON' : 'OFF'}** *(reply without ping in continuous channels)*`,
           ),
         )
         .setButtonAccessory(
@@ -107,7 +124,7 @@ export async function renderUserSettingsContainer(
     )
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent(
-        `**Response Format**${lockedByServer ? ' *(currently overridden by Server Settings)*' : ''}`,
+        `**Response Format**${lockedByServer ? ' *(overridden by Server Settings)*' : ''}`,
       ),
     )
     .addActionRowComponents(
@@ -127,23 +144,30 @@ export async function renderUserSettingsContainer(
     .addSeparatorComponents(
       new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true),
     )
-    .addSectionComponents(
-      new SectionBuilder()
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(
-            `**Daily Quota**\n${quota.userUsed.toLocaleString('en-US')} / ${quota.userLimit.toLocaleString('en-US')} messages today • Resets at 00:00 UTC (in ${resetText})`,
-          ),
-        )
-        .setButtonAccessory(
-          new ButtonBuilder()
-            .setCustomId(
-              confirmClear
-                ? SETTINGS_CUSTOM_IDS.USER_CLEAR_CONFIRM
-                : SETTINGS_CUSTOM_IDS.USER_CLEAR_ASK,
-            )
-            .setLabel(confirmClear ? 'Confirm Clear DM Context' : 'Clear My Context')
-            .setStyle(ButtonStyle.Danger),
-        ),
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `**Daily Quota**\n${quota.userUsed.toLocaleString('en-US')} / ${quota.userLimit.toLocaleString('en-US')} messages today • Resets at 00:00 UTC (in ${resetText})`,
+      ),
+    )
+    .addActionRowComponents(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(
+            opts.confirmClear
+              ? SETTINGS_CUSTOM_IDS.USER_CLEAR_CONFIRM
+              : SETTINGS_CUSTOM_IDS.USER_CLEAR_ASK,
+          )
+          .setLabel(opts.confirmClear ? 'Confirm Clear DM Context' : 'Clear DM Context')
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId(
+            opts.confirmMemWipe
+              ? SETTINGS_CUSTOM_IDS.USER_MEM_WIPE_CONFIRM
+              : SETTINGS_CUSTOM_IDS.USER_MEM_WIPE_ASK,
+          )
+          .setLabel(opts.confirmMemWipe ? 'Confirm Delete All Memory' : 'Delete All Memory')
+          .setStyle(ButtonStyle.Danger),
+      ),
     );
 
   return container;
@@ -161,22 +185,14 @@ export async function renderServerSettingsContainer(
 
   const resetText = formatUtcResetCountdown();
   const allowedSummary =
-    guild.allowedChannels.length === 0
-      ? 'All channels'
-      : `${guild.allowedChannels.length} selected`;
+    guild.allowedChannels.length === 0 ? 'All channels' : `${guild.allowedChannels.length} selected`;
   const contSummary =
-    guild.continuousChannels.length === 0
-      ? 'None'
-      : `${guild.continuousChannels.length} selected`;
+    guild.continuousChannels.length === 0 ? 'None' : `${guild.continuousChannels.length} selected`;
 
   const allowedSelect = new ChannelSelectMenuBuilder()
     .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_ALLOWED_CH)
     .setPlaceholder('Allowed Channels (leave empty for all)')
-    .setChannelTypes(
-      ChannelType.GuildText,
-      ChannelType.PublicThread,
-      ChannelType.PrivateThread,
-    )
+    .setChannelTypes(ChannelType.GuildText, ChannelType.PublicThread, ChannelType.PrivateThread)
     .setMinValues(0)
     .setMaxValues(25);
   if (guild.allowedChannels.length > 0) {
@@ -186,11 +202,7 @@ export async function renderServerSettingsContainer(
   const contSelect = new ChannelSelectMenuBuilder()
     .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_CONT_CH)
     .setPlaceholder('Continuous Reply Channels (no ping required)')
-    .setChannelTypes(
-      ChannelType.GuildText,
-      ChannelType.PublicThread,
-      ChannelType.PrivateThread,
-    )
+    .setChannelTypes(ChannelType.GuildText, ChannelType.PublicThread, ChannelType.PrivateThread)
     .setMinValues(0)
     .setMaxValues(25);
   if (guild.continuousChannels.length > 0) {
@@ -209,7 +221,7 @@ export async function renderServerSettingsContainer(
       new SectionBuilder()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
-            `**Server Override**\nStatus: **${guild.serverOverride ? 'ON' : 'OFF'}** *(enforce server response format over user preference)*`,
+            `**Server Override**\nStatus: **${guild.serverOverride ? 'ON' : 'OFF'}** *(enforce server response format)*`,
           ),
         )
         .setButtonAccessory(
@@ -217,6 +229,20 @@ export async function renderServerSettingsContainer(
             .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_OVERRIDE_TOGGLE)
             .setLabel(guild.serverOverride ? 'Turn OFF' : 'Turn ON')
             .setStyle(guild.serverOverride ? ButtonStyle.Success : ButtonStyle.Secondary),
+        ),
+    )
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            `**Server Memory & Social Graph**\nStatus: **${guild.serverMemoryEnabled ? 'ON' : 'OFF'}** *(shared server card, public member notes & social edges)*`,
+          ),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE)
+            .setLabel(guild.serverMemoryEnabled ? 'Turn OFF' : 'Turn ON')
+            .setStyle(guild.serverMemoryEnabled ? ButtonStyle.Success : ButtonStyle.Secondary),
         ),
     )
     .addTextDisplayComponents(
@@ -297,36 +323,47 @@ export async function handleSettingsButton(
 
   if (id.startsWith('yunimi:u:')) {
     if (id === SETTINGS_CUSTOM_IDS.USER_FMT_TEXT) {
-      await deps.settingsService.updateUserSettings(interaction.user.id, {
-        responseFormat: 'text',
-      });
+      await deps.settingsService.updateUserSettings(interaction.user.id, { responseFormat: 'text' });
     } else if (id === SETTINGS_CUSTOM_IDS.USER_FMT_V2) {
-      await deps.settingsService.updateUserSettings(interaction.user.id, {
-        responseFormat: 'v2_card',
-      });
+      await deps.settingsService.updateUserSettings(interaction.user.id, { responseFormat: 'v2_card' });
     } else if (id === SETTINGS_CUSTOM_IDS.USER_CONT_TOGGLE) {
       const curr = await deps.settingsService.getUserSettings(interaction.user.id);
       await deps.settingsService.updateUserSettings(interaction.user.id, {
         continuousReply: !curr.continuousReply,
+      });
+    } else if (id === SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE) {
+      const curr = await deps.settingsService.getUserSettings(interaction.user.id);
+      await deps.settingsService.updateUserSettings(interaction.user.id, {
+        memoryEnabled: !curr.memoryEnabled,
       });
     } else if (id === SETTINGS_CUSTOM_IDS.USER_CLEAR_ASK) {
       const container = await renderUserSettingsContainer(
         interaction.user.id,
         interaction.guildId,
         deps,
-        true,
+        { confirmClear: true },
       );
       await interaction.update({ components: [container] });
       return;
     } else if (id === SETTINGS_CUSTOM_IDS.USER_CLEAR_CONFIRM) {
       await deps.conversationRepo.clear(`dm:${interaction.user.id}`);
+    } else if (id === SETTINGS_CUSTOM_IDS.USER_MEM_WIPE_ASK) {
+      const container = await renderUserSettingsContainer(
+        interaction.user.id,
+        interaction.guildId,
+        deps,
+        { confirmMemWipe: true },
+      );
+      await interaction.update({ components: [container] });
+      return;
+    } else if (id === SETTINGS_CUSTOM_IDS.USER_MEM_WIPE_CONFIRM) {
+      await deps.memoryService?.deleteAllUserMemory(interaction.user.id);
     }
 
     const container = await renderUserSettingsContainer(
       interaction.user.id,
       interaction.guildId,
       deps,
-      false,
     );
     await interaction.update({ components: [container] });
     return;
@@ -346,10 +383,13 @@ export async function handleSettingsButton(
       await deps.settingsService.updateGuildSettings(interaction.guildId, {
         serverOverride: !curr.serverOverride,
       });
-    } else if (id === SETTINGS_CUSTOM_IDS.SERVER_FMT_TEXT) {
+    } else if (id === SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE) {
+      const curr = await deps.settingsService.getGuildSettings(interaction.guildId);
       await deps.settingsService.updateGuildSettings(interaction.guildId, {
-        responseFormat: 'text',
+        serverMemoryEnabled: !curr.serverMemoryEnabled,
       });
+    } else if (id === SETTINGS_CUSTOM_IDS.SERVER_FMT_TEXT) {
+      await deps.settingsService.updateGuildSettings(interaction.guildId, { responseFormat: 'text' });
     } else if (id === SETTINGS_CUSTOM_IDS.SERVER_FMT_V2) {
       await deps.settingsService.updateGuildSettings(interaction.guildId, {
         responseFormat: 'v2_card',
@@ -417,7 +457,6 @@ export async function handleSettingsModalSubmit(
     interaction.user.id,
     interaction.guildId,
     deps,
-    false,
   );
   await interaction.reply({
     flags: v2EphemeralFlags(),
@@ -457,7 +496,6 @@ export async function replyWithSettingsPanel(
     interaction.user.id,
     interaction.guildId,
     deps,
-    false,
   );
   await interaction.reply({
     flags: v2EphemeralFlags(),

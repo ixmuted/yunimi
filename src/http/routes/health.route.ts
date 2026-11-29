@@ -7,6 +7,7 @@ export interface HealthStatsSnapshot {
     activeUserQueues: number;
     queuedMessages: number;
     activeTypingTimers: number;
+    memoryIngestQueued?: number;
   };
   caches: {
     rateLimiterBuckets: number;
@@ -14,6 +15,7 @@ export interface HealthStatsSnapshot {
     quotaCache: number;
     filesUriCache: number;
     hotIdempotency: number;
+    memoryV2Bytes?: number;
   };
   watchdog: {
     state: WatchdogState;

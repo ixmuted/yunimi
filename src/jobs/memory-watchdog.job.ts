@@ -11,6 +11,9 @@ export interface MemoryWatchdogDeps {
   flushNonEssentialCaches: () => void;
   flushAllOptionalCaches: () => void;
   onMediaUploadsPausedChange: (paused: boolean) => void;
+  onMemoryWarn?: () => void;
+  onMemoryCritical?: () => void;
+  onMemoryRecover?: () => void;
   intervalMs?: number;
   warnThresholdMb?: number;
   criticalThresholdMb?: number;
@@ -80,6 +83,7 @@ export class MemoryWatchdogJob {
         this.deps.onMediaUploadsPausedChange(true);
       }
       this.deps.flushAllOptionalCaches();
+      this.deps.onMemoryCritical?.();
       triggerEmergencyCacheSweep(this.deps.discordClient, this.deps.ownerGuildId);
 
       if (typeof global.gc === 'function') {
@@ -90,15 +94,16 @@ export class MemoryWatchdogJob {
 
       this.log.error(
         { rssBeforeMb: rssMb, rssAfterMb: this.readRssMb(), criticalMb: this.criticalMb },
-        'RSS exceeded critical threshold; paused media uploads and cleared optional caches',
+        'RSS exceeded critical threshold; paused media uploads and cleared memory caches',
       );
     } else if (rssMb >= this.warnMb) {
       if (this.state !== 'critical') this.state = 'warn';
       this.deps.flushNonEssentialCaches();
+      this.deps.onMemoryWarn?.();
       triggerEmergencyCacheSweep(this.deps.discordClient, this.deps.ownerGuildId);
       this.log.warn(
         { rssMb, warnMb: this.warnMb },
-        'RSS exceeded warn threshold; cleared non-essential caches',
+        'RSS exceeded warn threshold; shrunk memory caches and flushed non-essential caches',
       );
     } else if (rssMb < this.recoverMb && (this.state !== 'normal' || this.mediaUploadsPaused)) {
       this.state = 'normal';
@@ -106,9 +111,10 @@ export class MemoryWatchdogJob {
         this.mediaUploadsPaused = false;
         this.deps.onMediaUploadsPausedChange(false);
       }
+      this.deps.onMemoryRecover?.();
       this.log.info(
         { rssMb, recoverMb: this.recoverMb },
-        'RSS recovered below threshold; resumed normal operation',
+        'RSS recovered below threshold; restored memory caches and resumed normal operation',
       );
     }
 

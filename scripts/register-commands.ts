@@ -3,6 +3,8 @@ import { Routes } from 'discord.js';
 import { loadEnv } from '../src/config/env.schema.js';
 import { logger } from '../src/shared/logger.js';
 import { askCommandDefinition } from '../src/transport/discord/commands/ask/definition.js';
+import { memoryCommandDefinition } from '../src/transport/discord/commands/memory/definition.js';
+import { serverMemoryCommandDefinition } from '../src/transport/discord/commands/server-memory/definition.js';
 import { settingsCommandDefinition } from '../src/transport/discord/commands/settings/definition.js';
 import { timezoneCommandDefinition } from '../src/transport/discord/commands/timezone/definition.js';
 
@@ -13,11 +15,13 @@ async function main(): Promise<void> {
     askCommandDefinition.toJSON(),
     timezoneCommandDefinition.toJSON(),
     settingsCommandDefinition.toJSON(),
+    memoryCommandDefinition.toJSON(),
+    serverMemoryCommandDefinition.toJSON(),
   ];
 
   logger.info({ count: body.length }, 'Registering global slash commands');
   await rest.put(Routes.applicationCommands(env.DISCORD_CLIENT_ID), { body });
-  logger.info('Successfully registered /ask, /timezone, and /settings commands');
+  logger.info('Registered /ask, /timezone, /settings, /memory, and /server-memory');
 }
 
 main().catch((err) => {
