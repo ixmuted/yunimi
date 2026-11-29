@@ -285,8 +285,8 @@ describe('Yunimi Core Architecture & All 4 Stages', () => {
     expect((await settingsService.getUserSettings('u-tz')).timezone).toBe('Asia/Kolkata');
   });
 
-  it('runs MemoryWatchdogJob thresholds (240 warn / 275 critical / 220 recover) and webhook HMAC', () => {
-    let rss = 180;
+  it('runs MemoryWatchdogJob thresholds (400 warn / 450 critical / 360 recover) and webhook HMAC', () => {
+    let rss = 300;
     let paused = false;
     const flushNonEssential = vi.fn();
     const flushAll = vi.fn();
@@ -309,16 +309,16 @@ describe('Yunimi Core Architecture & All 4 Stages', () => {
     });
 
     expect(watchdog.checkOnce().state).toBe('normal');
-    rss = 250;
+    rss = 415;
     expect(watchdog.checkOnce().state).toBe('warn');
     expect(flushNonEssential).toHaveBeenCalledTimes(1);
 
-    rss = 285;
+    rss = 460;
     expect(watchdog.checkOnce().state).toBe('critical');
     expect(paused).toBe(true);
     expect(flushAll).toHaveBeenCalledTimes(1);
 
-    rss = 210;
+    rss = 340;
     expect(watchdog.checkOnce().state).toBe('normal');
     expect(paused).toBe(false);
 

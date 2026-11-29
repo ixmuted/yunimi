@@ -89,21 +89,27 @@ export class MemoryWatchdogJob {
       }
 
       this.log.error(
-        { rssBeforeMb: rssMb, rssAfterMb: this.readRssMb() },
-        'RSS critical (>=275 MB): paused media uploads and shed optional caches',
+        { rssBeforeMb: rssMb, rssAfterMb: this.readRssMb(), criticalMb: this.criticalMb },
+        'RSS exceeded critical threshold; paused media uploads and cleared optional caches',
       );
     } else if (rssMb >= this.warnMb) {
       if (this.state !== 'critical') this.state = 'warn';
       this.deps.flushNonEssentialCaches();
       triggerEmergencyCacheSweep(this.deps.discordClient, this.deps.ownerGuildId);
-      this.log.warn({ rssMb }, 'RSS warn (>=240 MB): flushed non-essential caches');
+      this.log.warn(
+        { rssMb, warnMb: this.warnMb },
+        'RSS exceeded warn threshold; cleared non-essential caches',
+      );
     } else if (rssMb < this.recoverMb && (this.state !== 'normal' || this.mediaUploadsPaused)) {
       this.state = 'normal';
       if (this.mediaUploadsPaused) {
         this.mediaUploadsPaused = false;
         this.deps.onMediaUploadsPausedChange(false);
       }
-      this.log.info({ rssMb }, 'RSS recovered below 220 MB; resumed normal operation');
+      this.log.info(
+        { rssMb, recoverMb: this.recoverMb },
+        'RSS recovered below threshold; resumed normal operation',
+      );
     }
 
     return {
