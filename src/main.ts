@@ -237,16 +237,13 @@ async function bootstrap(): Promise<void> {
   registerInteractionCreateEvent(discordClient, {
     ownerGuildId: env.OWNER_GUILD_ID,
     orchestrator,
-    settingsService,
     settingsUiDeps: {
       settingsService,
       quotaService,
       conversationRepo,
       memoryService,
+      guildMemoryService,
     },
-    memoryService,
-    guildMemoryService,
-    summaryService,
   });
 
   // 7. Start Background Jobs (Usage Flusher, Memory Batcher, Reminder Poller, Cleaner, Watchdog)

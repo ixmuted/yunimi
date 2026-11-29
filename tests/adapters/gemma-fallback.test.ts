@@ -49,6 +49,8 @@ describe('Gemma 4 Fallback & Interactions Payload', () => {
       false,
     );
     expect((gemmaPayload['generation_config'] as Record<string, unknown>)['thinking_level']).toBe('minimal');
+    const gemmaInput = gemmaPayload['input'] as Array<Record<string, unknown>>;
+    expect(gemmaInput[0]?.['type']).toBe('user_input');
     const gemmaTools = gemmaPayload['tools'] as Array<Record<string, unknown>>;
     expect(gemmaTools.every((t) => t['type'] === 'function')).toBe(true);
 

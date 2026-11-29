@@ -270,18 +270,40 @@ function serializeInput(
   turns: LlmTurnMessage[],
   targetModel: string,
   stripImagesOnGemma = false,
-): unknown {
-  if (turns.length === 1 && turns[0]!.role === 'tool') {
-    return turns[0]!.parts
-      .map((p) => serializePart(p, targetModel, stripImagesOnGemma))
-      .filter(Boolean);
+): Array<Record<string, unknown>> {
+  const steps: Array<Record<string, unknown>> = [];
+  for (const turn of turns) {
+    if (turn.role === 'tool') {
+      for (const p of turn.parts) {
+        const serialized = serializePart(p, targetModel, stripImagesOnGemma);
+        if (serialized) steps.push(serialized);
+      }
+      continue;
+    }
+
+    const contentParts: Array<Record<string, unknown>> = [];
+    const standaloneSteps: Array<Record<string, unknown>> = [];
+    for (const p of turn.parts) {
+      const serialized = serializePart(p, targetModel, stripImagesOnGemma);
+      if (!serialized) continue;
+      if (serialized['type'] === 'function_call' || serialized['type'] === 'function_result') {
+        standaloneSteps.push(serialized);
+      } else {
+        contentParts.push(serialized);
+      }
+    }
+
+    if (contentParts.length > 0) {
+      steps.push({
+        type: turn.role === 'model' ? 'model_output' : 'user_input',
+        content: contentParts,
+      });
+    }
+    for (const st of standaloneSteps) {
+      steps.push(st);
+    }
   }
-  return turns.map((turn) => ({
-    role: turn.role,
-    content: turn.parts
-      .map((p) => serializePart(p, targetModel, stripImagesOnGemma))
-      .filter(Boolean),
-  }));
+  return steps;
 }
 
 function extractCitations(source: unknown, seen: Set<string>, out: LlmCitation[]): void {
