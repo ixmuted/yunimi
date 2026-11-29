@@ -14,6 +14,7 @@ async function main(): Promise<void> {
   try {
     const db = client.db(env.MONGO_DB_NAME);
 
+    // 1. Core operational collections
     await db
       .collection('conversations')
       .createIndex({ updatedAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
@@ -34,6 +35,18 @@ async function main(): Promise<void> {
       .collection('jobs')
       .createIndex({ createdAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60 });
 
+    // 2. Persistent reminders & birthdays
+    await db
+      .collection('scheduled_reminders')
+      .createIndex({ status: 1, fireAt: 1 });
+    await db
+      .collection('scheduled_reminders')
+      .createIndex({ userId: 1, status: 1 });
+    await db
+      .collection('users')
+      .createIndex({ 'birthday.month': 1, 'birthday.day': 1 }, { sparse: true });
+
+    // 3. Memory v2 collections (NO TTL on memory_facts, memory_profiles, guild_memory, guild_member_profiles, guild_social_edges)
     await db
       .collection('memory_facts')
       .createIndex({ userId: 1, status: 1, importance: -1, lastAccessedAt: -1 });
@@ -47,15 +60,18 @@ async function main(): Promise<void> {
       .collection('guild_social_edges')
       .createIndex({ guildId: 1, updatedAt: -1 });
 
+    // 48h TTL strictly on memory_queue
     await db
       .collection('memory_queue')
       .createIndex({ createdAt: 1 }, { expireAfterSeconds: 48 * 60 * 60 });
 
+    // 5 MB capped collection for memory_audit
     const existingAudit = await db.listCollections({ name: 'memory_audit' }).toArray();
     if (existingAudit.length === 0) {
       await db.createCollection('memory_audit', { capped: true, size: 5 * 1024 * 1024 });
     }
 
+    // 4. MongoDB Atlas Vector Search index (768-d, cosine, scalar int8 quantization)
     try {
       const col = db.collection('memory_facts');
       const existing = await col.listSearchIndexes(MEMORY_VECTOR_INDEX_NAME).toArray();

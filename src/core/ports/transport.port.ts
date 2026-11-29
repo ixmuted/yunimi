@@ -1,3 +1,5 @@
+import type { ToolSideEffectCollector } from '../agent/tools/tool.types.js';
+import type { DiscordPermName } from './discord-actions.port.js';
 import type { LlmCitation } from './llm.port.js';
 import type { LiveMemberRoles } from './memory.port.js';
 import type { ResponseFormat } from './storage.port.js';
@@ -58,6 +60,8 @@ export interface NormalizedMessage {
   mentionsBlock?: string;
   mentionedUserIds: string[];
   liveRoles: LiveMemberRoles[];
+  callerPermissions?: ReadonlySet<DiscordPermName>;
+  botPermissions?: ReadonlySet<DiscordPermName>;
   replyContext?: NormalizedReplyContext;
   forwards: NormalizedForwardContext[];
   pollText?: string;
@@ -73,6 +77,7 @@ export interface StreamFinalizeOptions {
   format?: ResponseFormat;
   citations?: LlmCitation[];
   footerText?: string;
+  sideEffects?: ToolSideEffectCollector;
 }
 
 export interface StreamReplyHandle {

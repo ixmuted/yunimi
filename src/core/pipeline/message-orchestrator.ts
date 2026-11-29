@@ -10,11 +10,16 @@ import {
 import { logger } from '../../shared/logger.js';
 import { truncateText } from '../../shared/text.helpers.js';
 import type { ToolLoopOrchestrator } from '../agent/tool-loop.orchestrator.js';
+import {
+  createEmptySideEffects,
+  type LastBotMessageRecord,
+} from '../agent/tools/tool.types.js';
 import type { MediaRouterService } from '../conversation/media-router.service.js';
 import type { PromptAssembler } from '../conversation/prompt-assembler.js';
 import type { GuildMemoryService } from '../memory/guild-memory.service.js';
 import type { MemoryService } from '../memory/memory.service.js';
 import type { MemorySessionBatcher } from '../memory/session-batcher.js';
+import type { DiscordPermName } from '../ports/discord-actions.port.js';
 import type { IFileSearchPort } from '../ports/files.port.js';
 import type { MemoryContext } from '../ports/memory.port.js';
 import type {
@@ -32,6 +37,8 @@ import type { RateLimiterService } from '../quota/rate-limiter.service.js';
 import type { EffectiveSettingsService } from '../settings/effective-settings.service.js';
 import type { TriageService } from './triage.service.js';
 
+const EMPTY_PERMS: ReadonlySet<DiscordPermName> = new Set();
+
 export interface MessageOrchestratorDeps {
   systemPrompt: string;
   primaryChatModel?: ModelId;
@@ -39,6 +46,7 @@ export interface MessageOrchestratorDeps {
   enableGoogleSearch: boolean;
   enableFileSearch: boolean;
   enableMemory?: boolean;
+  giphyEnabled?: boolean;
   fileSearchStoreName?: string;
   idempotencyRepo: IIdempotencyRepository;
   conversationRepo: IConversationRepository;
@@ -51,6 +59,7 @@ export interface MessageOrchestratorDeps {
   promptAssembler: PromptAssembler;
   toolLoop: ToolLoopOrchestrator;
   transport: ITransportPort;
+  getLastBotMessage?: (channelId: string) => LastBotMessageRecord | undefined;
   fileSearch?: IFileSearchPort;
   memoryService?: MemoryService;
   guildMemoryService?: GuildMemoryService;
@@ -257,11 +266,14 @@ export class MessageOrchestrator {
           guildMemory,
         });
 
+        const urlContextEnabled = triage.needsUrlContext || message.detectedUrls.length > 0;
+        const sideEffects = createEmptySideEffects();
+
         const loopResult = await this.deps.toolLoop.run({
           model: this.deps.primaryChatModel,
           systemInstruction: assembled.systemInstruction,
           initialInput: assembled.turns,
-          enableUrlContext: triage.needsUrlContext || message.detectedUrls.length > 0,
+          enableUrlContext: urlContextEnabled,
           enableGoogleSearch: this.deps.enableGoogleSearch && triage.needsGoogleSearch,
           fileSearchStoreName:
             this.deps.enableFileSearch && message.isOwnerGuild
@@ -270,20 +282,26 @@ export class MessageOrchestrator {
           streamHandle,
           toolContext: {
             userId: message.authorId,
+            guildId: message.guildId ?? undefined,
+            channelId: message.channelId,
+            isDm: message.isDm,
             timezone: effective.timezone,
+            allowedChannels: new Set(effective.allowedChannels),
+            callerPermissions: message.callerPermissions ?? EMPTY_PERMS,
+            botPermissions: message.botPermissions ?? EMPTY_PERMS,
+            features: {
+              userMemoryEnabled: userMemoryOn,
+              serverMemoryEnabled: serverMemoryOn,
+              giphyEnabled: Boolean(this.deps.giphyEnabled),
+              serverPolicy: { allowModPin: false },
+            },
+            memoryCtx,
             currentMessage: message,
             recentMessages,
+            sideEffects,
+            getLastBotMessage: (chId) => this.deps.getLastBotMessage?.(chId),
+            urlContextActive: urlContextEnabled,
           },
-          memoryToolContext:
-            userMemoryOn || serverMemoryOn
-              ? {
-                  memoryCtx,
-                  channelId: message.channelId,
-                  messageId: message.messageId,
-                  userMemoryEnabled: userMemoryOn,
-                  serverMemoryEnabled: serverMemoryOn,
-                }
-              : undefined,
         });
 
         const warningBanner =
@@ -303,61 +321,64 @@ export class MessageOrchestrator {
           format: effective.responseFormat,
           citations: loopResult.citations,
           footerText: memoryFooter,
+          sideEffects: loopResult.sideEffects,
         });
 
-        const now = new Date();
-        const userRecord: ConversationMessage = {
-          role: 'user',
-          content: truncateText(
-            message.cleanContent || '[Media message]',
-            LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
-          ),
-          authorId: message.authorId,
-          authorName: message.authorName,
-          messageId: message.messageId,
-          timestamp: new Date(message.timestampIso),
-        };
-        const modelRecord: ConversationMessage = {
-          role: 'model',
-          content: truncateText(
-            loopResult.finalText || 'Done.',
-            LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
-          ),
-          timestamp: now,
-        };
-
-        await this.deps.conversationRepo.append(
-          convKey,
-          [userRecord, modelRecord],
-          LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
-        );
-
-        const hasSocialCue =
-          serverMemoryOn &&
-          (message.mentionedUserIds.length > 0 || Boolean(message.replyContext));
-        if (
-          this.deps.sessionBatcher &&
-          (userMemoryOn || serverMemoryOn) &&
-          (triage.memoryWorthy || hasSocialCue) &&
-          message.cleanContent.trim().length > 0
-        ) {
-          this.deps.sessionBatcher.enqueueTurn({
-            _id: randomUUID(),
-            userId: message.authorId,
-            guildId: message.guildId ?? undefined,
-            channelId: message.channelId,
+        if (!loopResult.sideEffects.abortReply) {
+          const now = new Date();
+          const userRecord: ConversationMessage = {
+            role: 'user',
+            content: truncateText(
+              message.cleanContent || '[Media message]',
+              LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
+            ),
+            authorId: message.authorId,
+            authorName: message.authorName,
             messageId: message.messageId,
-            authorDisplayName: message.authorName,
-            authorText: message.cleanContent,
-            assistantText: loopResult.finalText.slice(0, 500),
-            mentionedUserIds: message.mentionedUserIds,
-            replyToUserId: message.replyContext?.authorId,
-            recentSpeakerIds,
-            liveRoles: message.liveRoles,
-            userMemoryEnabled: userMemoryOn,
-            serverMemoryEnabled: serverMemoryOn,
-            createdAt: now,
-          });
+            timestamp: new Date(message.timestampIso),
+          };
+          const modelRecord: ConversationMessage = {
+            role: 'model',
+            content: truncateText(
+              loopResult.finalText || 'Done.',
+              LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
+            ),
+            timestamp: now,
+          };
+
+          await this.deps.conversationRepo.append(
+            convKey,
+            [userRecord, modelRecord],
+            LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+          );
+
+          const hasSocialCue =
+            serverMemoryOn &&
+            (message.mentionedUserIds.length > 0 || Boolean(message.replyContext));
+          if (
+            this.deps.sessionBatcher &&
+            (userMemoryOn || serverMemoryOn) &&
+            (triage.memoryWorthy || hasSocialCue) &&
+            message.cleanContent.trim().length > 0
+          ) {
+            this.deps.sessionBatcher.enqueueTurn({
+              _id: randomUUID(),
+              userId: message.authorId,
+              guildId: message.guildId ?? undefined,
+              channelId: message.channelId,
+              messageId: message.messageId,
+              authorDisplayName: message.authorName,
+              authorText: message.cleanContent,
+              assistantText: loopResult.finalText.slice(0, 500),
+              mentionedUserIds: message.mentionedUserIds,
+              replyToUserId: message.replyContext?.authorId,
+              recentSpeakerIds,
+              liveRoles: message.liveRoles,
+              userMemoryEnabled: userMemoryOn,
+              serverMemoryEnabled: serverMemoryOn,
+              createdAt: now,
+            });
+          }
         }
 
         this.deps.budgetGuard.recordUsage({

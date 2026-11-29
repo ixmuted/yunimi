@@ -2,8 +2,13 @@ import {
   PermissionFlagsBits,
   type GuildMember,
   type Message,
+  type PermissionsBitField,
 } from 'discord.js';
 import { LIMITS } from '../../../config/limits.config.js';
+import {
+  TRACKED_DISCORD_PERMS,
+  type DiscordPermName,
+} from '../../../core/ports/discord-actions.port.js';
 import type {
   GuildMemberBadge,
   LiveMemberRoles,
@@ -20,6 +25,33 @@ import { resolveMentions } from './mention.resolver.js';
 import { resolveReplyChain } from './reply-chain.resolver.js';
 
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
+
+const PERM_FLAG_MAP: Readonly<Record<DiscordPermName, bigint>> = {
+  Administrator: PermissionFlagsBits.Administrator,
+  ManageGuild: PermissionFlagsBits.ManageGuild,
+  ManageMessages: PermissionFlagsBits.ManageMessages,
+  ManageThreads: PermissionFlagsBits.ManageThreads,
+  CreatePublicThreads: PermissionFlagsBits.CreatePublicThreads,
+  SendMessages: PermissionFlagsBits.SendMessages,
+  SendMessagesInThreads: PermissionFlagsBits.SendMessagesInThreads,
+  SendPolls: PermissionFlagsBits.SendPolls,
+  AddReactions: PermissionFlagsBits.AddReactions,
+  EmbedLinks: PermissionFlagsBits.EmbedLinks,
+  ViewChannel: PermissionFlagsBits.ViewChannel,
+};
+
+function extractPermissionSet(
+  perms: Readonly<PermissionsBitField> | null | undefined,
+): ReadonlySet<DiscordPermName> {
+  const out = new Set<DiscordPermName>();
+  if (!perms) return out;
+  for (const name of TRACKED_DISCORD_PERMS) {
+    if (perms.has(PERM_FLAG_MAP[name])) {
+      out.add(name);
+    }
+  }
+  return out;
+}
 
 function serializePoll(message: Message): string | undefined {
   const poll = message.poll;
@@ -131,6 +163,19 @@ export class DiscordMessageNormalizer {
       }
     }
 
+    // Zero-API-call permission extraction directly from incoming gateway payload
+    let callerPermissions: ReadonlySet<DiscordPermName> = new Set();
+    let botPermissions: ReadonlySet<DiscordPermName> = new Set();
+    if (message.inGuild()) {
+      const chPermsForCaller = message.member
+        ? message.channel.permissionsFor(message.member)
+        : null;
+      callerPermissions = extractPermissionSet(chPermsForCaller ?? message.member?.permissions);
+      const botMember = message.guild.members.me;
+      const chPermsForBot = botMember ? message.channel.permissionsFor(botMember) : null;
+      botPermissions = extractPermissionSet(chPermsForBot);
+    }
+
     const authorName =
       message.member?.displayName ??
       message.author.displayName ??
@@ -151,6 +196,8 @@ export class DiscordMessageNormalizer {
       mentionsBlock: mentions.mentionsReferenceBlock || undefined,
       mentionedUserIds,
       liveRoles: Array.from(liveRolesMap.values()),
+      callerPermissions,
+      botPermissions,
       replyContext: replyChain
         ? {
             messageId: replyChain.messageId,

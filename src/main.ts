@@ -1,13 +1,15 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DiscordActionsAdapter } from './adapters/discord/discord-actions.adapter.js';
 import { GeminiDecisionsAdapter } from './adapters/gemini/decisions.adapter.js';
 import { GeminiEmbeddingAdapter } from './adapters/gemini/embedding.adapter.js';
 import { GeminiFileSearchAdapter } from './adapters/gemini/file-search.adapter.js';
 import { GeminiFilesAdapter } from './adapters/gemini/files.adapter.js';
-import { getGeminiClient } from './adapters/gemini/gemini.client.js';
+import { getGeminiKeyPool } from './adapters/gemini/gemini.client.js';
 import { GeminiInteractionsAdapter } from './adapters/gemini/interactions.adapter.js';
 import { GeminiMemoryExtractorAdapter } from './adapters/gemini/memory-extractor.adapter.js';
+import { MediaSearchAdapter } from './adapters/http/media-search.adapter.js';
 import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { MongoConversationRepository } from './adapters/mongo/repositories/conversation.repo.js';
 import { MongoGuildMemoryRepository } from './adapters/mongo/repositories/guild-memory.repo.js';
@@ -16,14 +18,20 @@ import { MongoIdempotencyRepository } from './adapters/mongo/repositories/idempo
 import { MongoJobRepository } from './adapters/mongo/repositories/job.repo.js';
 import { MongoMemoryRepository } from './adapters/mongo/repositories/memory.repo.js';
 import { MongoQuotaRepository } from './adapters/mongo/repositories/quota.repo.js';
+import { MongoReminderRepository } from './adapters/mongo/repositories/reminder.repo.js';
 import { MongoSocialGraphRepository } from './adapters/mongo/repositories/social-graph.repo.js';
 import { MongoUserRepository } from './adapters/mongo/repositories/user.repo.js';
 import { MongoUsageFlusher } from './adapters/mongo/usage-flusher.js';
 import { loadEnv } from './config/env.schema.js';
 import { MODELS, type ChatModelId } from './config/models.config.js';
 import { ToolLoopOrchestrator } from './core/agent/tool-loop.orchestrator.js';
-import { MemoryToolsExecutor } from './core/agent/tools/memory.tools.js';
-import { TimeToolsExecutor } from './core/agent/tools/time.tools.js';
+import { DiscordInfoCapabilityPack } from './core/agent/tools/packs/discord-info.pack.js';
+import { DiscordModCapabilityPack } from './core/agent/tools/packs/discord-mod.pack.js';
+import { DiscordMsgCapabilityPack } from './core/agent/tools/packs/discord-msg.pack.js';
+import { MediaFindCapabilityPack } from './core/agent/tools/packs/media-find.pack.js';
+import { MemoryCapabilityPack } from './core/agent/tools/packs/memory.pack.js';
+import { TimeScheduleCapabilityPack } from './core/agent/tools/packs/time-schedule.pack.js';
+import { ToolRegistry } from './core/agent/tools/tool-registry.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
 import { PromptAssembler } from './core/conversation/prompt-assembler.js';
 import { MemoryConsolidator } from './core/memory/consolidator.js';
@@ -44,6 +52,7 @@ import { EffectiveSettingsService } from './core/settings/effective-settings.ser
 import { createHttpServer } from './http/server.js';
 import { AppCleanerJob } from './jobs/app-cleaner.job.js';
 import { MemoryWatchdogJob } from './jobs/memory-watchdog.job.js';
+import { ReminderPollerJob } from './jobs/reminder-poller.job.js';
 import { logger } from './shared/logger.js';
 import { createDiscordClient } from './transport/discord/client.factory.js';
 import { registerInteractionCreateEvent } from './transport/discord/events/interactionCreate.event.js';
@@ -79,12 +88,15 @@ async function bootstrap(): Promise<void> {
   const env = loadEnv();
   const systemPrompt = await loadSystemPrompt();
 
+  // 1. Boot Singletons (Mongo + 3-Tier Multi-Key Gemini Pool + Discord Client)
   const mongo = new MongoConnection(env.MONGO_URI, env.MONGO_DB_NAME);
   await mongo.connect();
 
-  const geminiClient = getGeminiClient(env);
+  const geminiKeyPool = getGeminiKeyPool(env);
+  const primaryGeminiClient = geminiKeyPool.getPrimaryClient();
   const discordClient = createDiscordClient({ ownerGuildId: env.OWNER_GUILD_ID });
 
+  // 2. Wire Repositories & Flusher
   const conversationRepo = new MongoConversationRepository(mongo);
   const userRepo = new MongoUserRepository(mongo);
   const guildRepo = new MongoGuildRepository(mongo);
@@ -94,22 +106,28 @@ async function bootstrap(): Promise<void> {
   const memoryRepo = new MongoMemoryRepository(mongo);
   const guildMemoryRepo = new MongoGuildMemoryRepository(mongo);
   const socialGraphRepo = new MongoSocialGraphRepository(mongo);
+  const reminderRepo = new MongoReminderRepository(mongo);
   const usageFlusher = new MongoUsageFlusher(quotaRepo);
 
+  // 3. Wire Gemini & Gemma 4 Adapters onto the shared 3-tier GeminiKeyPool
   const chatChain = buildChatFallbackChain(env.PRIMARY_CHAT_MODEL, env.CHAT_FALLBACK_MODELS);
-  logger.info({ chatChain }, 'Configured chat model fallback chain (low/minimal thinking)');
+  logger.info(
+    { chatChain, geminiKeyCount: geminiKeyPool.size },
+    'Configured 2D (Key x Model) fallback chain with low/minimal thinking',
+  );
 
-  const llmAdapter = new GeminiInteractionsAdapter(geminiClient, chatChain);
-  const decisionAdapter = new GeminiDecisionsAdapter(geminiClient);
-  const filesAdapter = new GeminiFilesAdapter(geminiClient);
-  const fileSearchAdapter = new GeminiFileSearchAdapter(geminiClient);
-  const embeddingAdapter = new GeminiEmbeddingAdapter(geminiClient);
-  const memoryExtractorAdapter = new GeminiMemoryExtractorAdapter(geminiClient, {
+  const llmAdapter = new GeminiInteractionsAdapter(geminiKeyPool, chatChain);
+  const decisionAdapter = new GeminiDecisionsAdapter(geminiKeyPool);
+  const filesAdapter = new GeminiFilesAdapter(primaryGeminiClient);
+  const fileSearchAdapter = new GeminiFileSearchAdapter(primaryGeminiClient);
+  const embeddingAdapter = new GeminiEmbeddingAdapter(geminiKeyPool);
+  const memoryExtractorAdapter = new GeminiMemoryExtractorAdapter(geminiKeyPool, {
     mode: env.MEMORY_EXTRACTOR_MODE,
     gemmaExtractModel: env.GEMMA_EXTRACT_MODEL,
     gemmaConsolidateModel: env.GEMMA_CONSOLIDATE_MODEL,
   });
 
+  // 4. Wire Core Domain Services + Memory v2 Subsystem (24 MB hard cap)
   const settingsService = new EffectiveSettingsService(userRepo, guildRepo);
   const quotaService = new DailyQuotaService(quotaRepo, usageFlusher);
   const rateLimiter = new RateLimiterService();
@@ -145,12 +163,21 @@ async function bootstrap(): Promise<void> {
     memoryCaches,
   );
 
+  // 5. Wire Action-Multiplexed Capability Packs into Central ToolRegistry
+  const discordActions = new DiscordActionsAdapter(discordClient);
+  const mediaSearch = new MediaSearchAdapter(env.GIPHY_API_KEY);
+  const toolRegistry = new ToolRegistry()
+    .register(new MemoryCapabilityPack(memoryService, guildMemoryService))
+    .register(new TimeScheduleCapabilityPack(settingsService, reminderRepo))
+    .register(new DiscordModCapabilityPack(discordActions))
+    .register(new DiscordMsgCapabilityPack(discordActions))
+    .register(new DiscordInfoCapabilityPack(discordActions))
+    .register(new MediaFindCapabilityPack(mediaSearch));
+
   const mediaRouter = new MediaRouterService(env.OWNER_GUILD_ID, filesAdapter);
   const triageService = new TriageService(decisionAdapter);
   const promptAssembler = new PromptAssembler();
-  const timeTools = new TimeToolsExecutor(settingsService);
-  const memoryTools = new MemoryToolsExecutor(memoryService, guildMemoryService);
-  const toolLoop = new ToolLoopOrchestrator(llmAdapter, timeTools, memoryTools);
+  const toolLoop = new ToolLoopOrchestrator(llmAdapter, toolRegistry);
   const presenter = new DiscordStreamPresenter(discordClient);
 
   const orchestrator = new MessageOrchestrator({
@@ -160,6 +187,7 @@ async function bootstrap(): Promise<void> {
     enableGoogleSearch: env.ENABLE_GOOGLE_SEARCH,
     enableFileSearch: env.ENABLE_FILE_SEARCH,
     enableMemory: env.ENABLE_MEMORY,
+    giphyEnabled: mediaSearch.isGiphyConfigured(),
     fileSearchStoreName: env.FILE_SEARCH_STORE_NAME,
     idempotencyRepo,
     conversationRepo,
@@ -172,6 +200,7 @@ async function bootstrap(): Promise<void> {
     promptAssembler,
     toolLoop,
     transport: presenter,
+    getLastBotMessage: (chId) => presenter.getLastBotMessage(chId),
     fileSearch: fileSearchAdapter,
     memoryService,
     guildMemoryService,
@@ -180,6 +209,7 @@ async function bootstrap(): Promise<void> {
 
   const userQueue = new UserQueueService((batch) => orchestrator.handleBatch(batch));
 
+  // 6. Wire Discord Ingestion & Events
   const capabilityGate = new GuildCapabilityGate(env.OWNER_GUILD_ID);
   const normalizer = new DiscordMessageNormalizer(capabilityGate);
 
@@ -204,10 +234,17 @@ async function bootstrap(): Promise<void> {
     guildMemoryService,
   });
 
+  // 7. Start Background Jobs (Usage Flusher, Memory Batcher, Reminder Poller, Cleaner, Watchdog)
   usageFlusher.start();
   if (env.ENABLE_MEMORY) {
     sessionBatcher.start();
   }
+
+  const reminderPoller = new ReminderPollerJob({
+    discordClient,
+    reminderRepo,
+  });
+  reminderPoller.start();
 
   const cleanerJob = new AppCleanerJob({
     sweepStuckQueues: (ms) => userQueue.sweepStuckQueues(ms),
@@ -218,6 +255,9 @@ async function bootstrap(): Promise<void> {
     sweepHotIdempotency: () => idempotencyRepo.sweepCache(),
     sweepMediaRouter: () => mediaRouter.sweep(),
     sweepStaleTyping: (ms) => presenter.typingManager.sweepStale(ms),
+    sweepToolRateLimits: () => toolRegistry.pruneRateLimits(),
+    sweepLastBotMessages: () => presenter.sweepLastBotMessages(),
+    pruneKeyPoolBuckets: () => geminiKeyPool.pruneStaleBuckets(),
   });
   cleanerJob.start();
 
@@ -227,11 +267,15 @@ async function bootstrap(): Promise<void> {
     flushNonEssentialCaches: () => {
       filesAdapter.clearCache();
       idempotencyRepo.clearCache();
+      presenter.sweepLastBotMessages();
+      toolRegistry.pruneRateLimits();
     },
     flushAllOptionalCaches: () => {
       filesAdapter.clearCache();
       idempotencyRepo.clearCache();
       settingsService.clearCaches();
+      presenter.clearLastBotMessages();
+      toolRegistry.clearRateLimits();
     },
     onMediaUploadsPausedChange: (paused) => {
       mediaRouter.setUploadsPaused(paused);
@@ -252,6 +296,7 @@ async function bootstrap(): Promise<void> {
   });
   watchdogJob.start();
 
+  // 8. Start Fastify HTTP Server (/health + /webhooks/gemini)
   const httpServer = createHttpServer({
     port: env.PORT,
     health: {
@@ -274,11 +319,14 @@ async function bootstrap(): Promise<void> {
             filesUriCache: filesAdapter.getCacheSize(),
             hotIdempotency: idempotencyRepo.getCacheSize(),
             memoryV2Bytes: memoryCaches.totalUsedBytes(),
+            toolRateLimitEntries: toolRegistry.getRateLimitEntriesCount(),
+            lastBotMessages: presenter.lastBotMessageCacheSize,
           },
           watchdog: {
             state: watchdogJob.getState(),
             mediaUploadsPaused: watchdogJob.isMediaUploadsPaused(),
           },
+          keyPool: geminiKeyPool.getHealthSnapshot(),
         };
       },
     },
@@ -292,6 +340,7 @@ async function bootstrap(): Promise<void> {
   await httpServer.start();
   await discordClient.login(env.DISCORD_TOKEN);
 
+  // 9. Graceful Shutdown
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
@@ -300,6 +349,7 @@ async function bootstrap(): Promise<void> {
 
     watchdogJob.stop();
     cleanerJob.stop();
+    reminderPoller.stop();
     presenter.typingManager.stopAll();
     await sessionBatcher.stop();
     await usageFlusher.stop();

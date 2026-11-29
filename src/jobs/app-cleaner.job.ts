@@ -10,6 +10,9 @@ export interface AppCleanerDeps {
   sweepHotIdempotency: () => number;
   sweepMediaRouter: () => number;
   sweepStaleTyping: (maxAgeMs: number) => number;
+  sweepToolRateLimits?: () => number;
+  sweepLastBotMessages?: () => number;
+  pruneKeyPoolBuckets?: () => number;
   intervalMs?: number;
 }
 
@@ -22,6 +25,9 @@ export interface AppCleanerSummary {
   prunedIdempotency: number;
   prunedMedia: number;
   stoppedTyping: number;
+  prunedToolRateLimits: number;
+  prunedLastBotMessages: number;
+  prunedKeyPoolBuckets: number;
 }
 
 export class AppCleanerJob {
@@ -63,6 +69,9 @@ export class AppCleanerJob {
       prunedIdempotency: this.deps.sweepHotIdempotency(),
       prunedMedia: this.deps.sweepMediaRouter(),
       stoppedTyping: this.deps.sweepStaleTyping(LIMITS.STREAMING.TYPING_MAX_MS),
+      prunedToolRateLimits: this.deps.sweepToolRateLimits?.() ?? 0,
+      prunedLastBotMessages: this.deps.sweepLastBotMessages?.() ?? 0,
+      prunedKeyPoolBuckets: this.deps.pruneKeyPoolBuckets?.() ?? 0,
     };
 
     if (summary.evictedQueues > 0 || summary.stoppedTyping > 0) {

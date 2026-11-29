@@ -14,20 +14,13 @@ import type {
   LlmToolCall,
   LlmTurnMessage,
   LlmUsage,
-  ToolDeclaration,
 } from '../ports/llm.port.js';
 import type { StreamReplyHandle } from '../ports/transport.port.js';
-import {
-  MEMORY_TOOL_DECLARATIONS,
-  MEMORY_TOOL_NAMES,
-  type MemoryToolExecutionContext,
-  type MemoryToolsExecutor,
-} from './tools/memory.tools.js';
-import {
-  TIME_TOOL_DECLARATIONS,
-  type TimeToolExecutionContext,
-  type TimeToolsExecutor,
-} from './tools/time.tools.js';
+import type { ToolRegistry } from './tools/tool-registry.js';
+import type {
+  ToolExecutionContext,
+  ToolSideEffectCollector,
+} from './tools/tool.types.js';
 
 export interface ToolLoopRunParams {
   model?: ModelId;
@@ -37,8 +30,7 @@ export interface ToolLoopRunParams {
   enableGoogleSearch: boolean;
   fileSearchStoreName?: string;
   streamHandle: StreamReplyHandle;
-  toolContext: TimeToolExecutionContext;
-  memoryToolContext?: MemoryToolExecutionContext;
+  toolContext: ToolExecutionContext;
   signal?: AbortSignal;
 }
 
@@ -50,16 +42,29 @@ export interface ToolLoopRunResult {
   interactionIds: string[];
   toolCallsExecuted: number;
   memoryMutated: boolean;
+  sideEffects: ToolSideEffectCollector;
 }
 
+/**
+ * Shared tool-loop orchestrator powered by the Action-Multiplexed ToolRegistry:
+ * - Always runs on low thinking (FORCED_THINKING_LEVEL = 'low', translated to 'minimal' on Gemma 4).
+ * - Creates ONE frozen TurnToolSession per turn so ToolDeclaration[] stays byte-identical
+ *   across all loop iterations (preserving Gemini prompt caching).
+ * - Anti-Exfiltration: url_context and memory.search cannot chain in the same turn.
+ */
 export class ToolLoopOrchestrator {
   constructor(
     private readonly llm: ILlmPort,
-    private readonly timeTools: TimeToolsExecutor,
-    private readonly memoryTools?: MemoryToolsExecutor,
+    private readonly toolRegistry: ToolRegistry,
   ) {}
 
   async run(params: ToolLoopRunParams): Promise<ToolLoopRunResult> {
+    const ctx = params.toolContext;
+    ctx.urlContextActive = params.enableUrlContext;
+
+    // Freeze visible declarations ONCE for the entire turn (byte-identical across loop steps)
+    const session = this.toolRegistry.createTurnSession(ctx);
+
     let previousInteractionId: string | undefined;
     let currentInput: LlmTurnMessage[] = params.initialInput;
     const statelessHistory: LlmTurnMessage[] = [...params.initialInput];
@@ -74,43 +79,17 @@ export class ToolLoopOrchestrator {
       outputTokens: 0,
     };
     let toolCallsExecuted = 0;
-    let memoryMutated = false;
     let modelUsed: ModelId = params.model ?? MODELS.PRIMARY;
-    let urlContextAllowed = params.enableUrlContext;
-    let searchMemoryExecuted = false;
 
     for (let step = 0; step < LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS; step++) {
-      const activeTools: ToolDeclaration[] = [...TIME_TOOL_DECLARATIONS];
-      const memCtx = params.memoryToolContext;
-      if (this.memoryTools && memCtx) {
-        for (const decl of MEMORY_TOOL_DECLARATIONS) {
-          if (decl.name === MEMORY_TOOL_NAMES.SEARCH_MEMORY && urlContextAllowed) {
-            continue;
-          }
-          if (
-            decl.name === MEMORY_TOOL_NAMES.GET_SOCIAL_CONTEXT &&
-            !memCtx.serverMemoryEnabled
-          ) {
-            continue;
-          }
-          if (
-            decl.name !== MEMORY_TOOL_NAMES.GET_SOCIAL_CONTEXT &&
-            !memCtx.userMemoryEnabled
-          ) {
-            continue;
-          }
-          activeTools.push(decl);
-        }
-      }
-
       const createParams: LlmCreateParams = {
         model: params.model ?? MODELS.PRIMARY,
         systemInstruction: params.systemInstruction,
         input: currentInput,
         statelessFallbackInput: statelessHistory,
         previousInteractionId,
-        tools: activeTools,
-        enableUrlContext: urlContextAllowed && !searchMemoryExecuted,
+        tools: [...session.declarations],
+        enableUrlContext: ctx.urlContextActive && !ctx.sideEffects.searchMemoryExecuted,
         enableGoogleSearch: params.enableGoogleSearch,
         fileSearchStoreName: params.fileSearchStoreName,
         thinkingLevel: FORCED_THINKING_LEVEL,
@@ -127,7 +106,9 @@ export class ToolLoopOrchestrator {
         if (event.type === 'text_delta') {
           stepText += event.text;
           accumulatedText += event.text;
-          await params.streamHandle.update(accumulatedText);
+          if (!ctx.sideEffects.abortReply) {
+            await params.streamHandle.update(accumulatedText);
+          }
         } else if (event.type === 'tool_call') {
           stepToolCalls.push(event.call);
         } else if (event.type === 'citation') {
@@ -168,42 +149,20 @@ export class ToolLoopOrchestrator {
         stepToolCalls.map(async (call) => {
           toolCallsExecuted += 1;
           try {
-            let output: Record<string, unknown>;
-            if (this.memoryTools && memCtx && this.memoryTools.isMemoryTool(call.name)) {
-              if (call.name === MEMORY_TOOL_NAMES.SEARCH_MEMORY) {
-                if (urlContextAllowed) {
-                  output = {
-                    ok: false,
-                    error: 'search_memory is disabled on turns with url_context to prevent data exfiltration.',
-                  };
-                } else {
-                  searchMemoryExecuted = true;
-                  urlContextAllowed = false;
-                  output = await this.memoryTools.execute(call.name, call.args, memCtx);
-                }
-              } else {
-                output = await this.memoryTools.execute(call.name, call.args, memCtx);
-                if (
-                  output['ok'] === true &&
-                  (call.name === MEMORY_TOOL_NAMES.SAVE_MEMORY ||
-                    call.name === MEMORY_TOOL_NAMES.FORGET_MEMORY)
-                ) {
-                  memoryMutated = true;
-                }
-              }
-            } else {
-              output = await this.timeTools.execute(call.name, call.args, params.toolContext);
-            }
+            const dispatched = await session.dispatch(call.name, call.args);
+            const output: Record<string, unknown> = dispatched.ok
+              ? { ok: true, ...dispatched.data }
+              : { ok: false, code: dispatched.code, error: dispatched.error };
 
             return {
               type: 'function_result' as const,
               callId: call.id,
               name: call.name,
               result: output,
-              isError: output['ok'] === false,
+              isError: !dispatched.ok,
             };
           } catch (err) {
-            logger.warn({ err, tool: call.name }, 'Tool execution failed');
+            logger.warn({ err, tool: call.name }, 'Tool dispatch failed');
             return {
               type: 'function_result' as const,
               callId: call.id,
@@ -217,6 +176,10 @@ export class ToolLoopOrchestrator {
           }
         }),
       );
+
+      if (ctx.sideEffects.abortReply) {
+        break;
+      }
 
       statelessHistory.push({
         role: 'model',
@@ -239,7 +202,8 @@ export class ToolLoopOrchestrator {
       totalUsage,
       interactionIds,
       toolCallsExecuted,
-      memoryMutated,
+      memoryMutated: ctx.sideEffects.memoryMutated,
+      sideEffects: ctx.sideEffects,
     };
   }
 }

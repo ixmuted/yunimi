@@ -1,10 +1,12 @@
 import {
+  EmbedBuilder,
   MessageFlags,
   type Client,
   type Message,
   type SendableChannels,
 } from 'discord.js';
 import { LIMITS } from '../../../config/limits.config.js';
+import type { LastBotMessageRecord } from '../../../core/agent/tools/tool.types.js';
 import type { ResponseFormat } from '../../../core/ports/storage.port.js';
 import type {
   ITransportPort,
@@ -13,6 +15,7 @@ import type {
   StreamReplyHandle,
 } from '../../../core/ports/transport.port.js';
 import { logger } from '../../../shared/logger.js';
+import { LruCache } from '../../../shared/lru-cache.js';
 import { chunkDiscordText, truncateText } from '../../../shared/text.helpers.js';
 import { buildErrorCard, buildV2ResponseCard } from '../../../shared/ui.helpers.js';
 import { formatCitationsBlock } from './citation-presenter.js';
@@ -77,8 +80,37 @@ export class TypingManager {
 
 export class DiscordStreamPresenter implements ITransportPort {
   public readonly typingManager = new TypingManager();
+  private readonly lastBotMessages = new LruCache<string, LastBotMessageRecord>(
+    LIMITS.TOOLS.LAST_BOT_MSG_MAX_ENTRIES,
+    LIMITS.TOOLS.LAST_BOT_MSG_TTL_MS,
+  );
 
   constructor(private readonly client: Client) {}
+
+  getLastBotMessage(channelId: string): LastBotMessageRecord | undefined {
+    return this.lastBotMessages.get(channelId);
+  }
+
+  sweepLastBotMessages(): number {
+    return this.lastBotMessages.sweepExpired();
+  }
+
+  clearLastBotMessages(): void {
+    this.lastBotMessages.clear();
+  }
+
+  get lastBotMessageCacheSize(): number {
+    return this.lastBotMessages.size;
+  }
+
+  private recordBotMessage(channelId: string, messageId: string, requesterUserId: string): void {
+    this.lastBotMessages.set(channelId, {
+      messageId,
+      channelId,
+      requesterUserId,
+      createdAt: Date.now(),
+    });
+  }
 
   private async getSendableChannel(channelId: string): Promise<SendableChannels | null> {
     const ch =
@@ -151,6 +183,42 @@ export class DiscordStreamPresenter implements ITransportPort {
       lastEditAt = Date.now();
     };
 
+    const flushSideEffects = async (
+      sideEffects: StreamFinalizeOptions['sideEffects'],
+    ): Promise<void> => {
+      if (!channel || !sideEffects) return;
+
+      const embeds: EmbedBuilder[] = [];
+      for (const gif of sideEffects.pendingGifs.slice(0, 3)) {
+        const eb = new EmbedBuilder().setImage(gif.url);
+        if (gif.title) eb.setFooter({ text: gif.title.slice(0, 100) });
+        embeds.push(eb);
+      }
+      for (const meme of sideEffects.pendingMemes.slice(0, 3)) {
+        const eb = new EmbedBuilder()
+          .setTitle(meme.title.slice(0, 200))
+          .setImage(meme.url)
+          .setFooter({ text: `r/${meme.subreddit}` });
+        if (meme.postLink) eb.setURL(meme.postLink);
+        embeds.push(eb);
+      }
+
+      if (embeds.length > 0) {
+        await channel
+          .send({ embeds, allowedMentions: { parse: [] } })
+          .catch((err) => logger.warn({ err }, 'Failed to flush media side-effect embeds'));
+      }
+
+      if (sideEffects.pendingStickers.length > 0) {
+        await channel
+          .send({
+            stickers: sideEffects.pendingStickers.slice(0, 3),
+            allowedMentions: { parse: [] },
+          })
+          .catch((err) => logger.warn({ err }, 'Failed to flush sticker side effects'));
+      }
+    };
+
     return {
       update: async (content: string) => {
         if (!channel || !content.trim()) return;
@@ -167,6 +235,14 @@ export class DiscordStreamPresenter implements ITransportPort {
         this.typingManager.stop(typingKey);
         if (!channel) return;
 
+        // Clean abort (e.g., ignore_user or delete_bot_message)
+        if (options?.sideEffects?.abortReply) {
+          if (sentMessage) {
+            await sentMessage.delete().catch(() => undefined);
+          }
+          return;
+        }
+
         const format = options?.format ?? initialFormat;
         const fullText = `${content.trim()}${formatCitationsBlock(options?.citations)}`;
 
@@ -174,16 +250,16 @@ export class DiscordStreamPresenter implements ITransportPort {
           if (format === 'v2_card') {
             const card = buildV2ResponseCard(fullText, options?.footerText);
             if (sentMessage) {
-              // Cannot convert a plain text message into IsComponentsV2 in-place if flags differ;
-              // delete preview and send clean V2 card.
               await sentMessage.delete().catch(() => undefined);
             }
-            await channel.send({
+            const v2Sent = await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [card],
               reply: { messageReference: message.messageId, failIfNotExists: false },
               allowedMentions: { repliedUser: false },
             });
+            this.recordBotMessage(message.channelId, v2Sent.id, message.authorId);
+            await flushSideEffects(options?.sideEffects);
             return;
           }
 
@@ -191,27 +267,31 @@ export class DiscordStreamPresenter implements ITransportPort {
             fullText,
             LIMITS.STREAMING.DISCORD_MAX_MESSAGE_LENGTH,
           );
-          if (chunks.length === 0) return;
+          if (chunks.length > 0) {
+            const [first, ...rest] = chunks;
+            if (first) {
+              if (!sentMessage) {
+                sentMessage = await channel.send({
+                  content: first,
+                  reply: { messageReference: message.messageId, failIfNotExists: false },
+                  allowedMentions: { repliedUser: false },
+                });
+              } else {
+                await sentMessage.edit({ content: first });
+              }
+              this.recordBotMessage(message.channelId, sentMessage.id, message.authorId);
+            }
 
-          const [first, ...rest] = chunks;
-          if (first) {
-            if (!sentMessage) {
-              sentMessage = await channel.send({
-                content: first,
-                reply: { messageReference: message.messageId, failIfNotExists: false },
-                allowedMentions: { repliedUser: false },
+            for (const extra of rest) {
+              const extraMsg = await channel.send({
+                content: extra,
+                allowedMentions: { parse: [] },
               });
-            } else {
-              await sentMessage.edit({ content: first });
+              this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
             }
           }
 
-          for (const extra of rest) {
-            await channel.send({
-              content: extra,
-              allowedMentions: { parse: [] },
-            });
-          }
+          await flushSideEffects(options?.sideEffects);
         } catch (err) {
           logger.warn({ err, channelId: message.channelId }, 'Failed to finalize Discord reply');
         }

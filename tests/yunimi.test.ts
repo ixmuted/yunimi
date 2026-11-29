@@ -10,6 +10,10 @@ import { LIMITS } from '../src/config/limits.config.js';
 import { MODELS, resolveWireThinkingLevel } from '../src/config/models.config.js';
 import { GEMINI_SAFETY_SETTINGS } from '../src/config/safety.config.js';
 import { ToolLoopOrchestrator } from '../src/core/agent/tool-loop.orchestrator.js';
+import { MemoryCapabilityPack } from '../src/core/agent/tools/packs/memory.pack.js';
+import { TimeScheduleCapabilityPack } from '../src/core/agent/tools/packs/time-schedule.pack.js';
+import { ToolRegistry } from '../src/core/agent/tools/tool-registry.js';
+import { createEmptySideEffects } from '../src/core/agent/tools/tool.types.js';
 import {
   MEMORY_TOOL_NAMES,
   MemoryToolsExecutor,
@@ -137,6 +141,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
   });
 
   it('sanitizes Gemma 4 tool schemas, strips unsupported built-in tools & ghost thoughts, and falls back Hydrogen -> 31B -> 26B', async () => {
+    // 1. Payload builder for Gemma 4 vs Hydrogen
     const params: LlmCreateParams = {
       systemInstruction: 'sys',
       input: [
@@ -179,8 +184,10 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
       type: 'object',
     });
 
+    // Ghost thought stripping
     expect(stripGemmaGhostThoughts('<|channel>thought\nsecret<channel|>Hello!')).toBe('Hello!');
 
+    // 2. Fallback chain: Hydrogen (429) -> Gemma 4 31B (500) -> Gemma 4 26B A4B (200)
     const attemptedModels: string[] = [];
     const fakeClient = {
       interactions: {
@@ -215,6 +222,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(attemptedModels).toContain(MODELS.GEMMA_31B);
     expect(attemptedModels).toContain(MODELS.GEMMA_26B);
 
+    // Safety blocks NEVER fall back
     const safetyClient = {
       interactions: {
         create: vi.fn(async () => {
@@ -233,13 +241,16 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     const guildX = { kind: 'guild' as const, userId: 'u1', guildId: 'gX' };
     const guildY = { kind: 'guild' as const, userId: 'u1', guildId: 'gY' };
 
+    // Global visible everywhere
     expect(canReadFact({ kind: 'global' }, dmCtx).allowed).toBe(true);
     expect(canReadFact({ kind: 'global' }, guildX).allowed).toBe(true);
     expect(canReadFact({ kind: 'global' }, guildY).allowed).toBe(true);
 
+    // DM visible ONLY in DM
     expect(canReadFact({ kind: 'dm' }, dmCtx).allowed).toBe(true);
     expect(canReadFact({ kind: 'dm' }, guildX).allowed).toBe(false);
 
+    // Guild X visible in DM (tagged 'from a server') and Guild X; NEVER Guild Y
     expect(canReadFact({ kind: 'guild', guildId: 'gX' }, dmCtx)).toEqual({
       allowed: true,
       tag: 'from a server',
@@ -247,6 +258,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(canReadFact({ kind: 'guild', guildId: 'gX' }, guildX).allowed).toBe(true);
     expect(canReadFact({ kind: 'guild', guildId: 'gX' }, guildY).allowed).toBe(false);
 
+    // Guild layer strictly same-server only & blocks private/DM writes
     expect(canReadGuildLayer('gX', dmCtx)).toBe(false);
     expect(canReadGuildLayer('gX', guildY)).toBe(false);
     expect(canReadGuildLayer('gX', guildX)).toBe(true);
@@ -254,6 +266,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(canWriteGuildLayer(guildX, 'gX', 'User told me in DMs their secret').allowed).toBe(false);
     expect(canWriteGuildLayer(guildX, 'gX', 'Runs Friday movie nights in #events').allowed).toBe(true);
 
+    // Never-store blocks credentials, SSNs, home addresses
     expect(checkNeverStore('my github token is ghp_1234567890abcdefghijklmno').blocked).toBe(true);
     expect(checkNeverStore('my ssn is 123-45-6789').blocked).toBe(true);
     expect(checkNeverStore('loves TypeScript and pizza').blocked).toBe(false);
@@ -291,9 +304,11 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(ranked[0]?.factId).toBe('f-close');
     expect(ranked[0]?.mode).toBe('mrl_hybrid');
 
+    // Recency never decays below 0.30 floor even after 10 years
     const tenYearsAgo = new Date(Date.now() - 3650 * 24 * 60 * 60 * 1000);
     expect(computeRecencyScore(tenYearsAgo)).toBeCloseTo(0.30, 5);
 
+    // Lexical fallback when embedding is null (429/timeout)
     const lexRanked = rankHotFacts(
       [
         {
@@ -312,6 +327,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(lexRanked[0]?.mode).toBe('lexical_fallback');
     expect(lexRanked[0]?.factId).toBe('f1');
 
+    // L2 MongoDB $vectorSearch fallback triggers when L1 top score < 0.55
     const l2Fact: MemoryFact = {
       _id: 'l2-1',
       userId: 'u1',
@@ -405,6 +421,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(resolved.relationType).toBe('resolved_conflict');
     expect(resolved.status).toBe('cooled_down');
 
+    // On-demand pair-only lookup (never scans whole guild)
     const findEdgesByIds = vi.fn().mockResolvedValue([existingBeef]);
     const findMembersByIds = vi.fn().mockResolvedValue([]);
     const guildRepo: IGuildMemoryRepository = {
@@ -498,8 +515,10 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
       }),
     };
     const settingsSvc = new EffectiveSettingsService(userRepo, guildRepo);
-    const memTools = new MemoryToolsExecutor({} as MemoryService, {} as GuildMemoryService);
-    const loop = new ToolLoopOrchestrator(mockLlm, new TimeToolsExecutor(settingsSvc), memTools);
+    const reg = new ToolRegistry()
+      .register(new TimeScheduleCapabilityPack(settingsSvc))
+      .register(new MemoryCapabilityPack({} as MemoryService, {} as GuildMemoryService));
+    const loop = new ToolLoopOrchestrator(mockLlm, reg);
 
     await loop.run({
       systemInstruction: 'sys',
@@ -514,16 +533,25 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
       },
       toolContext: {
         userId: 'u1',
+        guildId: 'owner-guild',
+        channelId: 'ch-1',
+        isDm: false,
         timezone: 'UTC',
+        allowedChannels: new Set(),
+        callerPermissions: new Set(),
+        botPermissions: new Set(),
+        features: {
+          userMemoryEnabled: true,
+          serverMemoryEnabled: true,
+          giphyEnabled: false,
+          serverPolicy: { allowModPin: false },
+        },
+        memoryCtx: { kind: 'guild', userId: 'u1', guildId: 'owner-guild' },
         currentMessage: makeNormalizedMessage(),
         recentMessages: [],
-      },
-      memoryToolContext: {
-        memoryCtx: { kind: 'guild', userId: 'u1', guildId: 'owner-guild' },
-        channelId: 'ch-1',
-        messageId: 'msg-1',
-        userMemoryEnabled: true,
-        serverMemoryEnabled: true,
+        sideEffects: createEmptySideEffects(),
+        getLastBotMessage: () => undefined,
+        urlContextActive: true,
       },
     });
 
@@ -580,6 +608,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
     expect(paused).toBe(false);
     expect(memCaches.hotIndex.stats().maxBytes).toBe(nominalCap);
 
+    // Webhook HMAC verification
     const secret = 'super-secret';
     const ts = '1732800000';
     const body = Buffer.from('{"interactionId":"i-1","status":"completed"}');
@@ -733,7 +762,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
         }),
       }),
       promptAssembler: new PromptAssembler(),
-      toolLoop: new ToolLoopOrchestrator(mockLlm, new TimeToolsExecutor(settingsService)),
+      toolLoop: new ToolLoopOrchestrator(mockLlm, new ToolRegistry().register(new TimeScheduleCapabilityPack(settingsService))),
       transport,
     });
 
