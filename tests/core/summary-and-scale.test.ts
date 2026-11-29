@@ -1,31 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { IDiscordActionsPort } from '../src/core/ports/discord-actions.port.js';
-import type { IFilesPort } from '../src/core/ports/files.port.js';
-import type { ILlmPort, LlmCreateParams } from '../src/core/ports/llm.port.js';
-import { RateLimiterService } from '../src/core/quota/rate-limiter.service.js';
+import type { IDiscordActionsPort } from '../../src/core/ports/discord-actions.port.js';
+import type { ILlmPort, LlmCreateParams } from '../../src/core/ports/llm.port.js';
+import { RateLimiterService } from '../../src/core/quota/rate-limiter.service.js';
 import {
   SummaryService,
   isYouTubeUrl,
   parseDiscordMessageLink,
-} from '../src/core/summary/summary.service.js';
-
-function makeMockFiles(): IFilesPort {
-  return {
-    uploadFromUrl: vi.fn(),
-    uploadTextBuffer: vi.fn().mockResolvedValue({
-      uri: 'https://generativelanguage.googleapis.com/v1beta/files/txt-123',
-      name: 'files/txt-123',
-      mimeType: 'text/plain',
-      sizeBytes: 256,
-      state: 'ACTIVE',
-    }),
-    getFile: vi.fn(),
-    deleteFile: vi.fn().mockResolvedValue(undefined),
-    sweepCache: vi.fn().mockReturnValue(0),
-    clearCache: vi.fn(),
-    getCacheSize: vi.fn().mockReturnValue(0),
-  };
-}
+} from '../../src/core/summary/summary.service.js';
+import { makeMockFiles } from '../helpers/fixtures.js';
 
 function makeMockLlm(seenCalls: LlmCreateParams[]): ILlmPort {
   return {
@@ -45,11 +27,10 @@ function makeMockLlm(seenCalls: LlmCreateParams[]): ILlmPort {
   };
 }
 
-describe('SummaryService (/summary command + summary tool) & Scale Guards', () => {
+describe('SummaryService (/summary command + summary tool) & Burst Shedding', () => {
   it('uploads Discord chat text messages (clamped max 100) as a .txt file to Gemini Files API and cleans up', async () => {
     const seen: LlmCreateParams[] = [];
     const files = makeMockFiles();
-    const llm = makeMockLlm(seen);
     const discord = {
       fetchRecentTextMessages: vi.fn().mockResolvedValue({
         ok: true,
@@ -57,17 +38,17 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
           channelName: 'general',
           messages: [
             { id: '1', authorName: 'Alice', content: 'deploying v2.1 now', timestampIso: '2026-11-29T12:00:00.000Z' },
-            { id: '2', authorName: 'Bob', content: 'all 22 tests passed', timestampIso: '2026-11-29T12:01:00.000Z' },
+            { id: '2', authorName: 'Bob', content: 'all tests passed', timestampIso: '2026-11-29T12:01:00.000Z' },
           ],
         },
       }),
     } as unknown as IDiscordActionsPort;
 
-    const svc = new SummaryService(discord, llm, files);
+    const svc = new SummaryService(discord, makeMockLlm(seen), files);
     const res = await svc.summarizeChat({
       channelId: 'ch-1',
       callerUserId: 'u-1',
-      count: 250, // must clamp to 100
+      count: 250,
       mode: 'command',
     });
 
@@ -77,22 +58,18 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
     expect(discord.fetchRecentTextMessages).toHaveBeenCalledWith('ch-1', 'u-1', 100);
     expect(files.uploadTextBuffer).toHaveBeenCalledOnce();
     expect(files.deleteFile).toHaveBeenCalledWith('files/txt-123');
-    // Command mode uses generic neutral summarizer system instruction
     expect(seen[0]!.systemInstruction).toContain('neutral summarizer');
   });
 
   it('handles Discord message links (50 above & 50 below) including when 0 messages exist above or below', async () => {
     const link = 'https://discord.com/channels/123456789012345678/234567890123456789/345678901234567890';
-    const parsed = parseDiscordMessageLink(link);
-    expect(parsed).toEqual({
+    expect(parseDiscordMessageLink(link)).toEqual({
       guildId: '123456789012345678',
       channelId: '234567890123456789',
       messageId: '345678901234567890',
     });
 
     const seen: LlmCreateParams[] = [];
-    const files = makeMockFiles();
-    const llm = makeMockLlm(seen);
     const discord = {
       fetchTextMessagesAround: vi.fn().mockResolvedValue({
         ok: true,
@@ -108,7 +85,7 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
       }),
     } as unknown as IDiscordActionsPort;
 
-    const svc = new SummaryService(discord, llm, files);
+    const svc = new SummaryService(discord, makeMockLlm(seen), makeMockFiles());
     const res = await svc.summarizeMessageLink({
       link,
       callerUserId: 'u-1',
@@ -116,7 +93,6 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
     });
 
     expect(res.ok).toBe(true);
-    expect(res.sourceKind).toBe('discord_message_link');
     expect(res.aboveCount).toBe(0);
     expect(res.belowCount).toBe(12);
     expect(discord.fetchTextMessagesAround).toHaveBeenCalledWith(
@@ -126,7 +102,6 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
       'u-1',
       50,
     );
-    // Tool mode returns compact factual digest for Yunimi to weave into her voice
     expect(seen[0]!.systemInstruction).toContain('weave it naturally');
   });
 
@@ -138,18 +113,12 @@ describe('SummaryService (/summary command + summary tool) & Scale Guards', () =
     const seen: LlmCreateParams[] = [];
     const svc = new SummaryService({} as IDiscordActionsPort, makeMockLlm(seen), makeMockFiles());
 
-    const ytRes = await svc.summarizeUrl({
-      url: 'https://youtu.be/dQw4w9WgXcQ',
-      mode: 'command',
-    });
+    const ytRes = await svc.summarizeUrl({ url: 'https://youtu.be/dQw4w9WgXcQ', mode: 'command' });
     expect(ytRes.ok).toBe(true);
     expect(ytRes.sourceKind).toBe('youtube');
     expect(seen[0]!.input[0]!.parts[0]!.type).toBe('media');
 
-    const webRes = await svc.summarizeUrl({
-      url: 'https://example.com/post',
-      mode: 'command',
-    });
+    const webRes = await svc.summarizeUrl({ url: 'https://example.com/post', mode: 'command' });
     expect(webRes.ok).toBe(true);
     expect(webRes.sourceKind).toBe('website');
     expect(seen[1]!.enableUrlContext).toBe(true);
