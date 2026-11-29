@@ -68,7 +68,7 @@ import { DiscordStreamPresenter } from './transport/discord/presenters/stream-pr
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 async function loadSystemPrompt(): Promise<string> {
-  const v2Path = resolve(__dirname, '../prompts/system/v2-core.md');
+  const v2Path = resolve(__dirname, '../prompts/system/v1-core.md');
   return readFile(v2Path, 'utf8');
 }
 
