@@ -98,32 +98,45 @@ function serializePart(part: LlmMessagePart): Record<string, unknown> {
   }
 
   const m = part.media;
+  const mediaType = m.mimeType.startsWith('image/')
+    ? 'image'
+    : m.mimeType.startsWith('video/')
+      ? 'video'
+      : m.mimeType.startsWith('audio/')
+        ? 'audio'
+        : 'document';
   const mediaPayload: Record<string, unknown> = {
-    type: m.mimeType.startsWith('image/')
-      ? 'image'
-      : m.mimeType.startsWith('video/')
-        ? 'video'
-        : m.mimeType.startsWith('audio/')
-          ? 'audio'
-          : 'document',
+    type: mediaType,
     mime_type: m.mimeType,
   };
   if (m.uri) mediaPayload['uri'] = m.uri;
   if (m.dataBase64) mediaPayload['data'] = m.dataBase64;
-  if (m.processingMode) mediaPayload['processing'] = m.processingMode;
-  if (m.pageOptions) {
-    mediaPayload['page_options'] = {
-      start_page: m.pageOptions.startPage,
-      end_page: m.pageOptions.endPage,
-      mode: m.pageOptions.mode ?? 'page_text',
-      resolution: m.pageOptions.resolution ?? 'low',
-    };
-  }
-  if (m.spreadsheetOptions) {
-    mediaPayload['spreadsheet_options'] = {
-      sheet_names: m.spreadsheetOptions.sheetNames,
-      max_rows: m.spreadsheetOptions.maxRows,
-    };
+  if (m.resolution) mediaPayload['resolution'] = m.resolution;
+
+  if (mediaType === 'video' && m.processingMode) {
+    mediaPayload['processing'] = m.processingMode;
+  } else if (m.pageOptions || m.spreadsheetOptions) {
+    const processing: Record<string, unknown> = { type: 'static' };
+    if (m.pageOptions) {
+      processing['page_options'] = {
+        start_page: m.pageOptions.startPage,
+        end_page: m.pageOptions.endPage,
+        content_layers: m.pageOptions.contentLayers ?? ['page_text'],
+      };
+    }
+    if (m.spreadsheetOptions) {
+      const sheetOpts: Record<string, unknown> = {
+        content_layers: m.spreadsheetOptions.contentLayers ?? ['data', 'formulas'],
+      };
+      if (m.spreadsheetOptions.sheetIndex !== undefined) {
+        sheetOpts['sheet_index'] = m.spreadsheetOptions.sheetIndex;
+      }
+      if (m.spreadsheetOptions.visibleCells) {
+        sheetOpts['visible_cells'] = m.spreadsheetOptions.visibleCells;
+      }
+      processing['spreadsheet_options'] = sheetOpts;
+    }
+    mediaPayload['processing'] = processing;
   }
   return mediaPayload;
 }

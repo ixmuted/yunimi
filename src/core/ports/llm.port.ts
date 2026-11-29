@@ -14,15 +14,16 @@ export interface LlmMediaPart {
   dataBase64?: string;
   fileName?: string;
   processingMode?: 'static' | 'agentic';
+  resolution?: 'low' | 'medium' | 'high';
   pageOptions?: {
     startPage: number;
     endPage: number;
-    mode?: 'page_text' | 'page_image';
-    resolution?: 'low' | 'medium' | 'high';
+    contentLayers?: Array<'page_text' | 'page_image'>;
   };
   spreadsheetOptions?: {
-    sheetNames?: string[];
-    maxRows?: number;
+    sheetIndex?: number;
+    visibleCells?: string;
+    contentLayers?: Array<'data' | 'formulas' | 'visual'>;
   };
 }
 

@@ -151,17 +151,26 @@ export class MediaRouterService {
             : 'static'
           : undefined;
 
-      const pageOptions = DOCUMENT_MIMES.has(item.mimeType)
+      const isDocument = DOCUMENT_MIMES.has(item.mimeType);
+      const isSpreadsheet = SPREADSHEET_MIMES.has(item.mimeType);
+
+      const resolution: 'low' | 'medium' | 'high' | undefined =
+        isDocument || isSpreadsheet ? 'low' : undefined;
+
+      const pageOptions = isDocument
         ? {
             startPage: 1,
             endPage: LIMITS.MEDIA.DOC_PAGES_PER_SLICE,
-            mode: 'page_text' as const,
-            resolution: 'low' as const,
+            contentLayers: ['page_text' as const],
           }
         : undefined;
 
-      const spreadsheetOptions = SPREADSHEET_MIMES.has(item.mimeType)
-        ? { maxRows: 200 }
+      const spreadsheetOptions = isSpreadsheet
+        ? {
+            sheetIndex: 1,
+            visibleCells: 'A1:Z200',
+            contentLayers: ['data' as const, 'formulas' as const],
+          }
         : undefined;
 
       // Small images/GIFs/stickers/emojis <= 15 MB can be passed directly by URL;
@@ -202,6 +211,7 @@ export class MediaRouterService {
           uri: uploaded.uri,
           fileName: item.fileName,
           processingMode,
+          resolution,
           pageOptions,
           spreadsheetOptions,
         });
