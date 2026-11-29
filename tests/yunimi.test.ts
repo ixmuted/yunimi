@@ -730,6 +730,7 @@ describe('Yunimi Core, Gemma 4 Fallback & Memory v2 Acceptance Tests', () => {
       },
     };
     const filesPort: IFilesPort = {
+      uploadTextBuffer: vi.fn(),
       uploadFromUrl: vi.fn(),
       getFile: vi.fn(),
       deleteFile: vi.fn(),

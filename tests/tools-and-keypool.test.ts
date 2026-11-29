@@ -10,7 +10,6 @@ import { buildModelAwareInteractionPayload } from '../src/adapters/gemini/intera
 import { MediaSearchAdapter } from '../src/adapters/http/media-search.adapter.js';
 import { parseGeminiApiKeys } from '../src/config/env.schema.js';
 import { DiscordInfoCapabilityPack } from '../src/core/agent/tools/packs/discord-info.pack.js';
-import { DiscordModCapabilityPack } from '../src/core/agent/tools/packs/discord-mod.pack.js';
 import { DiscordMsgCapabilityPack } from '../src/core/agent/tools/packs/discord-msg.pack.js';
 import { MediaFindCapabilityPack } from '../src/core/agent/tools/packs/media-find.pack.js';
 import { MemoryCapabilityPack } from '../src/core/agent/tools/packs/memory.pack.js';
@@ -230,6 +229,8 @@ describe('Action-Multiplexed Capability Packs & ToolRegistry Middleware', () => 
     getChannelInfo: vi.fn().mockResolvedValue({ ok: false, error: 'Channel not found or access denied.' }),
     listServerEmojis: vi.fn().mockResolvedValue({ ok: true, data: { emojis: [], totalCount: 0, truncated: false } }),
     listServerStickers: vi.fn().mockResolvedValue({ ok: true, data: { stickers: [] } }),
+    fetchRecentTextMessages: vi.fn().mockResolvedValue({ ok: true, data: { channelName: 'gen', messages: [] } }),
+    fetchTextMessagesAround: vi.fn().mockResolvedValue({ ok: true, data: { channelName: 'gen', targetFound: true, aboveCount: 0, belowCount: 0, messages: [] } }),
   });
 
   it('prunes schemas dynamically by role/context for token efficiency and blocks non-admin mod actions before Discord API', async () => {
@@ -238,12 +239,11 @@ describe('Action-Multiplexed Capability Packs & ToolRegistry Middleware', () => 
     const registry = new ToolRegistry()
       .register(new MemoryCapabilityPack({} as MemoryService, {} as GuildMemoryService))
       .register(new TimeScheduleCapabilityPack({} as EffectiveSettingsService))
-      .register(new DiscordModCapabilityPack(discord))
       .register(new DiscordMsgCapabilityPack(discord))
       .register(new DiscordInfoCapabilityPack(discord))
       .register(new MediaFindCapabilityPack(mediaSearch));
 
-    // 1. Regular guild user: discord_mod is OMITTED (0 tokens), media_find narrowed to ["meme"]
+    // 1. Guild user: admin tools removed, media_find narrowed to ["meme"] when GIPHY unset
     const regularCtx = makeCtx();
     const regularSession = registry.createTurnSession(regularCtx);
     const regularNames = regularSession.declarations.map((d) => d.name);
@@ -256,27 +256,14 @@ describe('Action-Multiplexed Capability Packs & ToolRegistry Middleware', () => 
     const kindProp = (mediaDecl.parameters['properties'] as Record<string, { enum: string[] }>)['kind']!;
     expect(kindProp.enum).toEqual(['meme']);
 
-    // Attempting to call discord_mod as regular user is blocked BEFORE IDiscordActionsPort
+    // Unknown/removed admin tool is rejected cleanly
     const denied = await regularSession.dispatch('discord_mod', { action: 'pin' });
     expect(denied.ok).toBe(false);
     expect(discord.pinMessage).not.toHaveBeenCalled();
 
-    // 2. Mod (ManageMessages only): sees discord_mod narrowed to ["poll"] only; pin still blocked!
-    const modSession = registry.createTurnSession(
-      makeCtx({ callerPermissions: new Set(['ManageMessages']) }),
-    );
-    const modDecl = modSession.declarations.find((d) => d.name === 'discord_mod')!;
-    const modActions = (modDecl.parameters['properties'] as Record<string, { enum: string[] }>)['action']!;
-    expect(modActions.enum).toEqual(['poll']);
-
-    const modPinDenied = await modSession.dispatch('discord_mod', { action: 'pin' });
-    expect(modPinDenied.ok).toBe(false);
-    expect(discord.pinMessage).not.toHaveBeenCalled();
-
-    // 3. DM user: discord_info & discord_mod omitted (0 tokens)
+    // 2. DM user: discord_info omitted (0 tokens)
     const dmSession = registry.createTurnSession(makeCtx({ isDm: true, guildId: undefined }));
     expect(dmSession.declarations.map((d) => d.name)).not.toContain('discord_info');
-    expect(dmSession.declarations.map((d) => d.name)).not.toContain('discord_mod');
   });
 
   it('enforces author_or_admin on bot message delete/edit and anti-exfiltration lock on memory.search', async () => {
@@ -419,7 +406,7 @@ describe('Hybrid Decision 1 Tool/Memory Routing + Gemini API Tool Retrieval', ()
             needs_memory_prefetch: { type: 'noul', noul: 0.72 },
             needs_memory_tool: { type: 'noul', noul: 0.88 },
             needs_time_tool: { type: 'noul', noul: 0.91 },
-            needs_discord_mod_tool: { type: 'noul', noul: 0.04 },
+            needs_summary_tool: { type: 'noul', noul: 0.04 },
             needs_discord_msg_tool: { type: 'noul', noul: 0.03 },
             needs_discord_info_tool: { type: 'noul', noul: 0.02 },
             needs_media_tool: { type: 'noul', noul: 0.05 },

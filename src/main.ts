@@ -27,10 +27,10 @@ import { loadEnv } from './config/env.schema.js';
 import { MODELS, type ChatModelId } from './config/models.config.js';
 import { ToolLoopOrchestrator } from './core/agent/tool-loop.orchestrator.js';
 import { DiscordInfoCapabilityPack } from './core/agent/tools/packs/discord-info.pack.js';
-import { DiscordModCapabilityPack } from './core/agent/tools/packs/discord-mod.pack.js';
 import { DiscordMsgCapabilityPack } from './core/agent/tools/packs/discord-msg.pack.js';
 import { MediaFindCapabilityPack } from './core/agent/tools/packs/media-find.pack.js';
 import { MemoryCapabilityPack } from './core/agent/tools/packs/memory.pack.js';
+import { SummaryCapabilityPack } from './core/agent/tools/packs/summary.pack.js';
 import { TimeScheduleCapabilityPack } from './core/agent/tools/packs/time-schedule.pack.js';
 import { ToolRegistry } from './core/agent/tools/tool-registry.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
@@ -51,6 +51,7 @@ import { BudgetGuardService } from './core/quota/budget-guard.service.js';
 import { DailyQuotaService } from './core/quota/daily-quota.service.js';
 import { RateLimiterService } from './core/quota/rate-limiter.service.js';
 import { EffectiveSettingsService } from './core/settings/effective-settings.service.js';
+import { SummaryService } from './core/summary/summary.service.js';
 import { createHttpServer } from './http/server.js';
 import { AppCleanerJob } from './jobs/app-cleaner.job.js';
 import { MemoryWatchdogJob } from './jobs/memory-watchdog.job.js';
@@ -171,10 +172,16 @@ async function bootstrap(): Promise<void> {
   // 5. Wire Action-Multiplexed Capability Packs into Central ToolRegistry
   const discordActions = new DiscordActionsAdapter(discordClient);
   const mediaSearch = new MediaSearchAdapter(env.GIPHY_API_KEY);
+  const summaryService = new SummaryService(
+    discordActions,
+    llmAdapter,
+    filesAdapter,
+    env.PRIMARY_CHAT_MODEL,
+  );
   const toolRegistry = new ToolRegistry()
     .register(new MemoryCapabilityPack(memoryService, guildMemoryService))
     .register(new TimeScheduleCapabilityPack(settingsService, reminderRepo))
-    .register(new DiscordModCapabilityPack(discordActions))
+    .register(new SummaryCapabilityPack(summaryService))
     .register(new DiscordMsgCapabilityPack(discordActions))
     .register(new DiscordInfoCapabilityPack(discordActions))
     .register(new MediaFindCapabilityPack(mediaSearch));
@@ -225,6 +232,7 @@ async function bootstrap(): Promise<void> {
     settingsService,
     userQueue,
     presenter,
+    isUserRateLimited: (uid) => rateLimiter.isUserLimited(uid),
   });
   registerInteractionCreateEvent(discordClient, {
     ownerGuildId: env.OWNER_GUILD_ID,
@@ -238,6 +246,7 @@ async function bootstrap(): Promise<void> {
     },
     memoryService,
     guildMemoryService,
+    summaryService,
   });
 
   // 7. Start Background Jobs (Usage Flusher, Memory Batcher, Reminder Poller, Cleaner, Watchdog)

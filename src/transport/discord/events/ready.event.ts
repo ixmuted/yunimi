@@ -1,5 +1,38 @@
-import { Events, type Client } from 'discord.js';
+import { ActivityType, Events, type Client } from 'discord.js';
 import { logger } from '../../../shared/logger.js';
+
+const YUNIMI_ACTIVITIES: ReadonlyArray<{
+  readonly name: string;
+  readonly type: ActivityType;
+}> = [
+  { name: 'anime', type: ActivityType.Watching },
+  { name: 'homework help', type: ActivityType.Listening },
+  { name: 'house manager', type: ActivityType.Playing },
+  { name: 'cooking shows', type: ActivityType.Watching },
+  { name: 'study playlists', type: ActivityType.Listening },
+  { name: 'with my brother', type: ActivityType.Playing },
+  { name: 'slice of life', type: ActivityType.Watching },
+  { name: 'your problems', type: ActivityType.Listening },
+  { name: 'mom friend', type: ActivityType.Playing },
+  { name: 'school drama', type: ActivityType.Watching },
+  { name: 'complaints', type: ActivityType.Listening },
+  { name: 'cleaning up', type: ActivityType.Playing },
+  { name: 'romance anime', type: ActivityType.Watching },
+  { name: 'gossip', type: ActivityType.Listening },
+  { name: 'video games', type: ActivityType.Playing },
+  { name: 'cute things', type: ActivityType.Watching },
+  { name: 'your excuses', type: ActivityType.Listening },
+  { name: 'student council', type: ActivityType.Playing },
+  { name: 'my friends', type: ActivityType.Watching },
+  { name: 'your stories', type: ActivityType.Listening },
+  { name: 'therapist', type: ActivityType.Playing },
+  { name: 'people', type: ActivityType.Watching },
+  { name: 'j-pop', type: ActivityType.Listening },
+  { name: 'big sister', type: ActivityType.Playing },
+  { name: 'over you', type: ActivityType.Watching },
+];
+
+const ACTIVITY_ROTATE_MS = 10 * 60_000;
 
 export function registerReadyEvent(client: Client): void {
   client.once(Events.ClientReady, (readyClient) => {
@@ -11,5 +44,19 @@ export function registerReadyEvent(client: Client): void {
       },
       'Yunimi Discord gateway ready',
     );
+
+    let idx = Math.floor(Math.random() * YUNIMI_ACTIVITIES.length);
+    const applyActivity = () => {
+      const act = YUNIMI_ACTIVITIES[idx % YUNIMI_ACTIVITIES.length]!;
+      idx += 1;
+      readyClient.user.setPresence({
+        activities: [{ name: act.name, type: act.type }],
+        status: 'online',
+      });
+    };
+
+    applyActivity();
+    const timer = setInterval(applyActivity, ACTIVITY_ROTATE_MS);
+    timer.unref();
   });
 }

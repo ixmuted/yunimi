@@ -23,6 +23,9 @@ export class UserQueueService {
   enqueue(message: NormalizedMessage): { accepted: boolean; depth: number } {
     let entry = this.queues.get(message.authorId);
     if (!entry) {
+      if (this.queues.size >= LIMITS.QUEUE.MAX_ACTIVE_USER_QUEUES) {
+        return { accepted: false, depth: this.maxDepth };
+      }
       entry = {
         pending: [],
         processing: false,

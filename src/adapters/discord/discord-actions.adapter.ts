@@ -21,6 +21,7 @@ import type {
   ServerEmojiEntry,
   ServerInfoSnapshot,
   ServerStickerEntry,
+  TranscriptMessage,
   UserProfileSnapshot,
 } from '../../core/ports/discord-actions.port.js';
 
@@ -551,6 +552,143 @@ export class DiscordActionsAdapter implements IDiscordActionsPort {
       return { ok: true, data: { stickers } };
     } catch (err) {
       return this.mapError(err, 'Failed to list server stickers');
+    }
+  }
+
+  private async verifyHistoryAccess(
+    channelId: string,
+    callerUserId: string,
+  ): Promise<ActionResult<{ channel: TextBasedChannel; channelName: string }>> {
+    const botId = this.getBotId();
+    if (!botId) return { ok: false, error: 'Bot client not ready.' };
+
+    const ch = await this.fetchTextChannel(channelId);
+    if (!ch) return { ok: false, error: 'Channel not found or access denied.' };
+
+    if (ch.isDMBased()) {
+      if (ch.type === ChannelType.DM && ch.recipientId !== callerUserId) {
+        return { ok: false, error: 'Channel not found or access denied.' };
+      }
+      return { ok: true, data: { channel: ch, channelName: 'direct-message' } };
+    }
+
+    const guildCh = ch as GuildBasedChannel;
+    const botPerms = guildCh.permissionsFor(botId);
+    if (
+      !botPerms?.has(PermissionFlagsBits.ViewChannel) ||
+      !botPerms.has(PermissionFlagsBits.ReadMessageHistory)
+    ) {
+      return { ok: false, error: 'Bot lacks ViewChannel or ReadMessageHistory in that channel.' };
+    }
+
+    const callerMember =
+      guildCh.guild.members.cache.get(callerUserId) ??
+      (await guildCh.guild.members.fetch({ user: callerUserId, cache: false }).catch(() => null));
+    const callerPerms = callerMember ? guildCh.permissionsFor(callerMember) : null;
+    if (
+      !callerPerms?.has(PermissionFlagsBits.ViewChannel) ||
+      !callerPerms.has(PermissionFlagsBits.ReadMessageHistory)
+    ) {
+      return { ok: false, error: 'Channel not found or access denied.' };
+    }
+
+    return { ok: true, data: { channel: ch, channelName: guildCh.name } };
+  }
+
+  private toTranscriptMessage(msg: import('discord.js').Message): TranscriptMessage | null {
+    const text = (msg.cleanContent || msg.content || '').trim();
+    if (!text) return null; // Text-only: skip media-only / empty messages
+    return {
+      id: msg.id,
+      authorName: msg.member?.displayName ?? msg.author.displayName ?? msg.author.username,
+      content: text.slice(0, 1500),
+      timestampIso: msg.createdAt.toISOString(),
+    };
+  }
+
+  async fetchRecentTextMessages(
+    channelId: string,
+    callerUserId: string,
+    limit: number,
+  ): Promise<ActionResult<{ channelName: string; messages: TranscriptMessage[] }>> {
+    const access = await this.verifyHistoryAccess(channelId, callerUserId);
+    if (!access.ok) return access;
+
+    const clamped = Math.max(1, Math.min(100, Math.trunc(limit)));
+    try {
+      const fetched = await access.data.channel.messages.fetch({ limit: clamped, cache: false });
+      const messages = Array.from(fetched.values())
+        .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+        .map((m) => this.toTranscriptMessage(m))
+        .filter((m): m is TranscriptMessage => m !== null);
+
+      return { ok: true, data: { channelName: access.data.channelName, messages } };
+    } catch (err) {
+      return this.mapError(err, 'Failed to fetch channel messages');
+    }
+  }
+
+  async fetchTextMessagesAround(
+    _guildId: string | null,
+    channelId: string,
+    messageId: string,
+    callerUserId: string,
+    radius = 50,
+  ): Promise<
+    ActionResult<{
+      channelName: string;
+      targetFound: boolean;
+      aboveCount: number;
+      belowCount: number;
+      messages: TranscriptMessage[];
+    }>
+  > {
+    const access = await this.verifyHistoryAccess(channelId, callerUserId);
+    if (!access.ok) return access;
+
+    const clampedRadius = Math.max(1, Math.min(50, Math.trunc(radius)));
+    const ch = access.data.channel;
+
+    try {
+      // Fetch 50 above + target + 50 below in parallel; handle missing above/below gracefully
+      const [beforeCol, targetMsg, afterCol] = await Promise.all([
+        ch.messages.fetch({ before: messageId, limit: clampedRadius, cache: false }).catch(() => null),
+        ch.messages.fetch({ message: messageId, cache: false }).catch(() => null),
+        ch.messages.fetch({ after: messageId, limit: clampedRadius, cache: false }).catch(() => null),
+      ]);
+
+      const beforeList = beforeCol
+        ? Array.from(beforeCol.values())
+            .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+            .map((m) => this.toTranscriptMessage(m))
+            .filter((m): m is TranscriptMessage => m !== null)
+        : [];
+      const targetEntry = targetMsg ? this.toTranscriptMessage(targetMsg) : null;
+      const afterList = afterCol
+        ? Array.from(afterCol.values())
+            .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+            .map((m) => this.toTranscriptMessage(m))
+            .filter((m): m is TranscriptMessage => m !== null)
+        : [];
+
+      const messages: TranscriptMessage[] = [
+        ...beforeList,
+        ...(targetEntry ? [targetEntry] : []),
+        ...afterList,
+      ];
+
+      return {
+        ok: true,
+        data: {
+          channelName: access.data.channelName,
+          targetFound: Boolean(targetMsg),
+          aboveCount: beforeList.length,
+          belowCount: afterList.length,
+          messages,
+        },
+      };
+    } catch (err) {
+      return this.mapError(err, 'Failed to fetch messages around target link');
     }
   }
 }

@@ -24,6 +24,7 @@ export interface FileSearchChunk {
 
 export interface IFilesPort {
   uploadFromUrl(request: FileUploadRequest): Promise<UploadedFileRef>;
+  uploadTextBuffer(content: string, displayName: string): Promise<UploadedFileRef>;
   getFile(name: string): Promise<UploadedFileRef | null>;
   deleteFile(name: string): Promise<void>;
   sweepCache(): number;

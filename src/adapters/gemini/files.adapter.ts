@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -17,9 +17,9 @@ import { logger } from '../../shared/logger.js';
 import { GeminiRetryCircuit } from './retry-circuit.js';
 
 /**
- * Zero-RAM streaming uploader from Discord CDN to Gemini Files API.
- * Uses a temporary disk file via streaming pipeline (never buffers 50 MB in V8 heap)
- * and caches the returned Files API URI for 47 hours in a bounded LRU (max 300).
+ * Zero-RAM streaming uploader from Discord CDN or .txt buffers to Gemini Files API.
+ * Uses temporary disk files (cleaned up immediately in finally) and caches returned URIs
+ * for 47 hours in a bounded LRU (max 300).
  */
 export class GeminiFilesAdapter implements IFilesPort {
   private readonly uriCache: LruCache<string, UploadedFileRef>;
@@ -44,7 +44,8 @@ export class GeminiFilesAdapter implements IFilesPort {
     }
 
     const tempDir = await mkdtemp(join(tmpdir(), 'yunimi-media-'));
-    const safeName = request.displayName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'upload.bin';
+    const safeName =
+      request.displayName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'upload.bin';
     const tempFilePath = join(tempDir, safeName);
 
     try {
@@ -56,7 +57,6 @@ export class GeminiFilesAdapter implements IFilesPort {
         );
       }
 
-      // Stream directly to disk with zero heap buffering
       const nodeReadable = Readable.fromWeb(
         response.body as unknown as import('node:stream/web').ReadableStream,
       );
@@ -90,6 +90,39 @@ export class GeminiFilesAdapter implements IFilesPort {
         'Uploaded media to Gemini Files API via zero-RAM stream',
       );
       return ref;
+    } finally {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async uploadTextBuffer(content: string, displayName: string): Promise<UploadedFileRef> {
+    const tempDir = await mkdtemp(join(tmpdir(), 'yunimi-txt-'));
+    const safeName =
+      (displayName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64) || 'transcript') +
+      (displayName.endsWith('.txt') ? '' : '.txt');
+    const tempFilePath = join(tempDir, safeName);
+    const sizeBytes = Buffer.byteLength(content, 'utf8');
+
+    try {
+      await writeFile(tempFilePath, content, 'utf8');
+      const uploaded = await this.circuit.execute(() =>
+        this.client.files.upload({
+          file: tempFilePath,
+          config: {
+            mimeType: 'text/plain',
+            displayName: safeName,
+          },
+        }),
+      );
+
+      return {
+        uri: uploaded.uri ?? '',
+        name: uploaded.name ?? safeName,
+        mimeType: uploaded.mimeType ?? 'text/plain',
+        sizeBytes: Number(uploaded.sizeBytes ?? sizeBytes) || sizeBytes,
+        state: (uploaded.state as UploadedFileRef['state']) ?? 'ACTIVE',
+        expiresAt: uploaded.expirationTime ? new Date(uploaded.expirationTime) : undefined,
+      };
     } finally {
       await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }

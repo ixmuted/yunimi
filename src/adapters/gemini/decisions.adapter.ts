@@ -28,7 +28,7 @@ const THRESHOLDS = {
   MEMORY_PREFETCH: 0.45,
   TOOL_MEMORY: 0.5,
   TOOL_TIME: 0.5,
-  TOOL_DISCORD_MOD: 0.55,
+  TOOL_SUMMARY: 0.5,
   TOOL_DISCORD_MSG: 0.55,
   TOOL_DISCORD_INFO: 0.55,
   TOOL_MEDIA: 0.55,
@@ -164,14 +164,14 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
               false_description: 'No time, timezone, reminder, or birthday request.',
             },
           },
-          needs_discord_mod_tool: {
+          needs_summary_tool: {
             type: 'noul',
             instructions:
-              'Determine whether the user asks to pin a message, create a thread, create a poll, send a DM, or post in another server channel.',
+              'Determine whether the user asks to summarize recent Discord chat messages, a linked Discord message, a YouTube video, or a webpage.',
             criteria: {
               true_description:
-                'Explicitly requests pinning, starting a thread, making a poll, DMing someone, or posting to another channel.',
-              false_description: 'No server moderation or cross-channel posting action requested.',
+                'Asks to summarize chat history, catch up on what happened, or summarize a Discord message link, YouTube video, or webpage URL.',
+              false_description: 'Does not ask for a chat, message-link, video, or webpage summary.',
             },
           },
           needs_discord_msg_tool: {
@@ -244,8 +244,8 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
     if (readNoul(answers, 'needs_time_tool', THRESHOLDS.TOOL_TIME)) {
       routedToolPacks.push('time_schedule');
     }
-    if (readNoul(answers, 'needs_discord_mod_tool', THRESHOLDS.TOOL_DISCORD_MOD)) {
-      routedToolPacks.push('discord_mod');
+    if (readNoul(answers, 'needs_summary_tool', THRESHOLDS.TOOL_SUMMARY)) {
+      routedToolPacks.push('summary');
     }
     if (readNoul(answers, 'needs_discord_msg_tool', THRESHOLDS.TOOL_DISCORD_MSG)) {
       routedToolPacks.push('discord_msg');

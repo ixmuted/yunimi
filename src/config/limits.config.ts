@@ -15,6 +15,7 @@ export const LIMITS = {
   },
   QUEUE: {
     MAX_USER_DEPTH: 5,
+    MAX_ACTIVE_USER_QUEUES: 1_500,
     BATCH_DELAY_MS: 450,
     STUCK_TIMEOUT_MS: 90_000,
   },

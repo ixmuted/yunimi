@@ -3,12 +3,14 @@ import type { GuildMemoryService } from '../../../core/memory/guild-memory.servi
 import type { MemoryService } from '../../../core/memory/memory.service.js';
 import type { MessageOrchestrator } from '../../../core/pipeline/message-orchestrator.js';
 import type { EffectiveSettingsService } from '../../../core/settings/effective-settings.service.js';
+import type { SummaryService } from '../../../core/summary/summary.service.js';
 import { logger } from '../../../shared/logger.js';
 import { buildErrorCard, v2EphemeralFlags } from '../../../shared/ui.helpers.js';
 import { handleAskCommand } from '../commands/ask/handler.js';
 import { handleMemoryCommand } from '../commands/memory/handler.js';
 import { handleServerMemoryCommand } from '../commands/server-memory/handler.js';
 import { handleSettingsCommand } from '../commands/settings/handler.js';
+import { handleSummaryCommand } from '../commands/summary/handler.js';
 import { handleTimezoneCommand } from '../commands/timezone/handler.js';
 import {
   handleSettingsButton,
@@ -24,6 +26,7 @@ export interface InteractionCreateDeps {
   settingsUiDeps: SettingsUiDeps;
   memoryService?: MemoryService;
   guildMemoryService?: GuildMemoryService;
+  summaryService?: SummaryService;
 }
 
 export function registerInteractionCreateEvent(
@@ -59,6 +62,11 @@ async function routeInteraction(
         case 'server-memory':
           if (deps.guildMemoryService) {
             await handleServerMemoryCommand(interaction, deps.guildMemoryService);
+          }
+          return;
+        case 'summary':
+          if (deps.summaryService) {
+            await handleSummaryCommand(interaction, deps.summaryService);
           }
           return;
         default:

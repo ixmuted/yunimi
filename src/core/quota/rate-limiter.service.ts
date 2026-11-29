@@ -54,6 +54,19 @@ export class RateLimiterService {
     return { allowed: false, retryAfterMs };
   }
 
+  /** Fast synchronous non-mutating check for gateway burst shedding before normalization. */
+  isUserLimited(userId: string): boolean {
+    const bucket = this.buckets.get(`u:${userId}`);
+    if (!bucket) return false;
+    const now = Date.now();
+    const refillRate = LIMITS.RATE_LIMIT.USER_MAX_MESSAGES / LIMITS.RATE_LIMIT.USER_WINDOW_MS;
+    const available = Math.min(
+      LIMITS.RATE_LIMIT.USER_MAX_MESSAGES,
+      bucket.tokens + Math.max(0, now - bucket.lastRefillAt) * refillRate,
+    );
+    return available < 1;
+  }
+
   consume(userId: string, guildId: string | null, now: number = Date.now()): void {
     const userRes = this.consumeBucket(
       `u:${userId}`,

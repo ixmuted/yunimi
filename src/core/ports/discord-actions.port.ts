@@ -90,6 +90,13 @@ export interface ServerStickerEntry {
   tags: string | null;
 }
 
+export interface TranscriptMessage {
+  id: string;
+  authorName: string;
+  content: string;
+  timestampIso: string;
+}
+
 export interface IDiscordActionsPort {
   pinMessage(channelId: string, messageId: string): Promise<ActionResult<{ messageId: string }>>;
   createThread(
@@ -140,4 +147,24 @@ export interface IDiscordActionsPort {
   listServerStickers(
     guildId: string,
   ): Promise<ActionResult<{ stickers: ServerStickerEntry[] }>>;
+  fetchRecentTextMessages(
+    channelId: string,
+    callerUserId: string,
+    limit: number,
+  ): Promise<ActionResult<{ channelName: string; messages: TranscriptMessage[] }>>;
+  fetchTextMessagesAround(
+    guildId: string | null,
+    channelId: string,
+    messageId: string,
+    callerUserId: string,
+    radius?: number,
+  ): Promise<
+    ActionResult<{
+      channelName: string;
+      targetFound: boolean;
+      aboveCount: number;
+      belowCount: number;
+      messages: TranscriptMessage[];
+    }>
+  >;
 }
