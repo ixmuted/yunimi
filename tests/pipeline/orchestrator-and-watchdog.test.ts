@@ -14,6 +14,7 @@ import { UserQueueService } from '../../src/core/pipeline/user-queue.service.js'
 import type { ILlmPort, LlmStreamEvent } from '../../src/core/ports/llm.port.js';
 import type {
   ConversationMessage,
+  DailyUsageSnapshot,
   GuildSettings,
   IConversationRepository,
   IGuildRepository,
@@ -144,21 +145,26 @@ describe('Pipeline, Quota, Watchdog (3-Tier + Lag) & Webhook', () => {
 
     const quotaStore = new Map<string, number>();
     const quotaRepo: IQuotaRepository = {
-      getUsageCount: async (date, scopeType, scopeId) => quotaStore.get(`${date}:${scopeType}:${scopeId}`) ?? 0,
+      getDailyUsage: async (date, scopeType, scopeId): Promise<DailyUsageSnapshot | null> => {
+        const count = quotaStore.get(`${date}:${scopeType}:${scopeId}`) ?? 0;
+        return count > 0
+          ? { date, scopeType, scopeId, messageCount: count, inputTokens: 0, cachedTokens: 0, outputTokens: 0, thoughtTokens: 0, decisionTokens: 0, estimatedCostUsd: 0 }
+          : null;
+      },
       getMonthlySpendUsd: async () => 0,
       bulkIncrementUsage: async (deltas: UsageDelta[]) => {
         for (const d of deltas) {
           const k = `${d.date}:${d.scopeType}:${d.scopeId}`;
-          quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.count);
+          quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.messageCount);
         }
       },
     };
     const flusher: IUsageFlusher = {
       enqueue: (d) => {
         const k = `${d.date}:${d.scopeType}:${d.scopeId}`;
-        quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.count);
+        quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.messageCount);
       },
-      flushNow: async () => undefined,
+      flush: async () => undefined,
       start: () => undefined,
       stop: async () => undefined,
     };
@@ -184,18 +190,6 @@ describe('Pipeline, Quota, Watchdog (3-Tier + Lag) & Webhook', () => {
         memoryVersion: 1,
         updatedAt: new Date(),
       } satisfies UserSettings),
-      update: async (id) => ({
-        userId: id,
-        schemaVersion: 2,
-        timezone: 'UTC',
-        responseFormat: 'text',
-        continuousReply: true,
-        memoryEnabled: false,
-        memoryIncludeSensitive: false,
-        memoryShowFooter: true,
-        memoryVersion: 1,
-        updatedAt: new Date(),
-      }),
     };
     const guildRepo: IGuildRepository = {
       getById: async () => null,
@@ -210,14 +204,14 @@ describe('Pipeline, Quota, Watchdog (3-Tier + Lag) & Webhook', () => {
         serverMemoryEnabled: false,
         updatedAt: new Date(),
       } satisfies GuildSettings),
-      update: async () => null,
     };
 
     const convStore: ConversationMessage[] = [];
     const convRepo: IConversationRepository = {
       getRecent: async () => [...convStore],
       append: async (_key, msgs) => void convStore.push(...msgs),
-      clear: async () => true,
+      clear: async () => undefined,
+      clearByPrefix: async () => 0,
     };
     const idempRepo: IIdempotencyRepository = {
       tryAcquire: async () => true,

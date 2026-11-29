@@ -39,7 +39,7 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
       allowed: true,
     });
     expect(canReadGuildLayer({ kind: 'dm', userId: 'u1' }, 'g1')).toBe(false);
-    expect(canWriteGuildLayer({ kind: 'dm', userId: 'u1' }, 'g1')).toBe(false);
+    expect(canWriteGuildLayer({ kind: 'dm', userId: 'u1' }, 'g1', false)).toBe(false);
     expect(checkNeverStore('my api key is sk-1234567890abcdefghij').blocked).toBe(true);
     expect(checkNeverStore('I enjoy hiking on weekends').blocked).toBe(false);
   });
@@ -151,21 +151,23 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
 
   it('verifies social graph canonical pair IDs, on-demand pair lookup, and active_beef -> resolved_conflict transition', async () => {
     expect(canonicalPairId('g1', 'u99', 'u12')).toBe('g1:u12:u99');
-    expect(sanitizeFightTransition('active_beef', 'makeup')).toBe('resolved_conflict');
+    expect(sanitizeFightTransition('active_beef', 'makeup', 0.4)).toBe('resolved_conflict');
 
     const edges = new Map<string, GuildSocialEdge>();
     const socialRepo: ISocialGraphRepository = {
-      getEdge: async (id) => edges.get(id) ?? null,
-      getEdgesByIds: async (ids) => ids.map((id) => edges.get(id)).filter((x): x is GuildSocialEdge => Boolean(x)),
+      findEdgesByIds: async (ids) => ids.map((id) => edges.get(id)).filter((x): x is GuildSocialEdge => Boolean(x)),
       upsertEdge: async (edge) => void edges.set(edge._id, edge),
-      listGuildEdges: async () => Array.from(edges.values()),
+      deleteEdge: async (pairId) => edges.delete(pairId),
+      deleteEdgesForGuild: async () => 0,
     };
     const guildRepo: IGuildMemoryRepository = {
       getGuildMemory: async () => null,
       upsertGuildMemory: async () => undefined,
-      getMemberProfile: async () => null,
-      getMemberProfiles: async () => [],
+      deleteGuildMemory: async () => undefined,
+      findMembersByIds: async () => [],
       upsertMemberProfile: async () => undefined,
+      deleteMemberProfile: async () => false,
+      deleteMembersForGuild: async () => 0,
     };
 
     const caches = new MemoryCacheRegistry();
