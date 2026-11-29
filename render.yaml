@@ -4,14 +4,14 @@ services:
     runtime: node
     plan: free
     buildCommand: npm ci && npm run build
-    startCommand: node --max-old-space-size=480 --expose-gc dist/main.js
+    startCommand: node --max-old-space-size=400 --expose-gc dist/main.js
     healthCheckPath: /health
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_OPTIONS
-        value: "--max-old-space-size=480 --expose-gc"
+        value: "--max-old-space-size=400 --expose-gc"
       - key: LOG_LEVEL
         value: info
       - key: MONGO_DB_NAME

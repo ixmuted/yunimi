@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "start": "node --max-old-space-size=480 --expose-gc dist/main.js",
+    "start": "node --max-old-space-size=400 --expose-gc dist/main.js",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

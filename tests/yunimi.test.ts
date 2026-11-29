@@ -72,7 +72,7 @@ describe('Yunimi Core Architecture & All 4 Stages', () => {
       'gemini-decision-1',
       'gemini-embedding-2',
     ]);
-    const harassment = GEMINI_SAFETY_SETTINGS.find((s) => s.category === 'harassment');
+    const harassment = GEMINI_SAFETY_SETTINGS.find((s) => s.type === 'harassment');
     expect(harassment?.threshold).toBe('block_only_high');
     expect(TIME_TOOL_DECLARATIONS.map((t) => t.name)).toEqual([
       'set_timezone',
@@ -285,7 +285,7 @@ describe('Yunimi Core Architecture & All 4 Stages', () => {
     expect((await settingsService.getUserSettings('u-tz')).timezone).toBe('Asia/Kolkata');
   });
 
-  it('runs MemoryWatchdogJob thresholds (400 warn / 450 critical / 360 recover) and webhook HMAC', () => {
+  it('runs MemoryWatchdogJob thresholds (360 warn / 400 critical / 320 recover) and webhook HMAC', () => {
     let rss = 300;
     let paused = false;
     const flushNonEssential = vi.fn();
@@ -309,16 +309,16 @@ describe('Yunimi Core Architecture & All 4 Stages', () => {
     });
 
     expect(watchdog.checkOnce().state).toBe('normal');
-    rss = 415;
+    rss = 370;
     expect(watchdog.checkOnce().state).toBe('warn');
     expect(flushNonEssential).toHaveBeenCalledTimes(1);
 
-    rss = 460;
+    rss = 405;
     expect(watchdog.checkOnce().state).toBe('critical');
     expect(paused).toBe(true);
     expect(flushAll).toHaveBeenCalledTimes(1);
 
-    rss = 340;
+    rss = 310;
     expect(watchdog.checkOnce().state).toBe('normal');
     expect(paused).toBe(false);
 
