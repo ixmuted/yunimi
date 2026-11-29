@@ -3,18 +3,26 @@ import { LIMITS } from '../../config/limits.config.js';
 import { MODELS } from '../../config/models.config.js';
 import type { EmbeddingInput, IEmbeddingPort } from '../../core/ports/memory.port.js';
 import { logger } from '../../shared/logger.js';
-import { GeminiRetryCircuit } from './retry-circuit.js';
+import { GeminiKeyPool } from './key-pool.js';
 
+/**
+ * Gemini Embedding 2 Matryoshka adapter (`outputDimensionality: 768`, auto-normalized).
+ * Rotates automatically across all healthy keys in GeminiKeyPool without ever changing
+ * the embedding model (preserving vector space compatibility).
+ */
 export class GeminiEmbeddingAdapter implements IEmbeddingPort {
   public readonly model = MODELS.EMBEDDING;
   public readonly dimensions = LIMITS.MEMORY_V2.EMBEDDING_DIM;
-  private readonly circuit: GeminiRetryCircuit;
+  private readonly pool: GeminiKeyPool;
 
-  constructor(
-    private readonly client: GoogleGenAI,
-    circuit?: GeminiRetryCircuit,
-  ) {
-    this.circuit = circuit ?? new GeminiRetryCircuit({ name: 'gemini-embedding-2', maxRetries: 1 });
+  constructor(clientOrPool: GoogleGenAI | GeminiKeyPool) {
+    this.pool =
+      clientOrPool instanceof GeminiKeyPool
+        ? clientOrPool
+        : new GeminiKeyPool({
+            apiKeys: ['injected-single-client'],
+            clientFactory: () => clientOrPool,
+          });
   }
 
   async embedQuery(text: string): Promise<Float32Array | null> {
@@ -24,8 +32,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
       const content: Content = {
         parts: [{ text: `task: search result | query: ${trimmed}` }],
       };
-      const res = await this.circuit.execute(() =>
-        this.client.models.embedContent({
+      const res = await this.pool.executeSingleModel(this.model, (client) =>
+        client.models.embedContent({
           model: this.model,
           contents: [content],
           config: {
@@ -57,8 +65,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
     }));
 
     try {
-      const res = await this.circuit.execute(() =>
-        this.client.models.embedContent({
+      const res = await this.pool.executeSingleModel(this.model, (client) =>
+        client.models.embedContent({
           model: this.model,
           contents,
           config: {

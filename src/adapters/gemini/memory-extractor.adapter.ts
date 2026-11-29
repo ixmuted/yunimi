@@ -17,7 +17,7 @@ import type {
 } from '../../core/ports/memory.port.js';
 import { logger } from '../../shared/logger.js';
 import { stripGemmaGhostThoughts } from './interactions.adapter.js';
-import { GeminiRetryCircuit } from './retry-circuit.js';
+import { GeminiKeyPool } from './key-pool.js';
 
 export interface MemoryExtractorConfig {
   mode: 'gemma' | 'batch';
@@ -35,42 +35,59 @@ Return JSON with keys: userFacts, relationshipDelta, guildFacts, memberFacts, so
 
 export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
   private readonly mode: 'gemma' | 'batch';
-  private readonly extractModel: string;
-  private readonly consolidateModel: string;
-  private readonly circuit: GeminiRetryCircuit;
+  private readonly extractModels: readonly string[];
+  private readonly consolidateModels: readonly string[];
+  private readonly pool: GeminiKeyPool;
 
   constructor(
-    private readonly client: GoogleGenAI,
+    clientOrPool: GoogleGenAI | GeminiKeyPool,
     config: MemoryExtractorConfig,
-    circuit?: GeminiRetryCircuit,
   ) {
+    this.pool =
+      clientOrPool instanceof GeminiKeyPool
+        ? clientOrPool
+        : new GeminiKeyPool({
+            apiKeys: ['injected-single-client'],
+            clientFactory: () => clientOrPool,
+          });
     this.mode = config.mode;
-    this.extractModel =
+    const primaryExtract =
       config.mode === 'batch'
         ? MODELS.PRIMARY
         : (config.gemmaExtractModel ?? MODELS.GEMMA_26B);
-    this.consolidateModel =
+    const primaryConsolidate =
       config.mode === 'batch'
         ? MODELS.PRIMARY
         : (config.gemmaConsolidateModel ?? MODELS.GEMMA_31B);
-    this.circuit = circuit ?? new GeminiRetryCircuit({ name: 'memory-extractor', maxRetries: 2 });
+
+    this.extractModels = Array.from(new Set([primaryExtract, MODELS.GEMMA_31B, MODELS.GEMMA_26B]));
+    this.consolidateModels = Array.from(
+      new Set([primaryConsolidate, MODELS.GEMMA_26B, MODELS.GEMMA_31B]),
+    );
   }
 
-  private async callJson(model: string, systemInstruction: string, prompt: string): Promise<string> {
-    const thinkingLevel = resolveWireThinkingLevel(model, 'low');
-    const res = await this.circuit.execute(() =>
-      this.client.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: thinkingLevel as never },
-        },
-      }),
+  private async callJson(
+    models: readonly string[],
+    systemInstruction: string,
+    prompt: string,
+  ): Promise<string> {
+    const { value, modelUsed } = await this.pool.executeWithFailover(
+      models,
+      async (client, model) => {
+        const thinkingLevel = resolveWireThinkingLevel(model, 'low');
+        const res = await client.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: thinkingLevel as never },
+          },
+        });
+        return res.text ?? '{}';
+      },
     );
-    const raw = res.text ?? '{}';
-    return isGemmaModel(model) ? stripGemmaGhostThoughts(raw) : raw;
+    return isGemmaModel(modelUsed) ? stripGemmaGhostThoughts(value) : value;
   }
 
   async extractFromBatch(input: BatchExtractionInput): Promise<BatchExtractionResult> {
@@ -89,7 +106,7 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
         })),
       });
 
-      const raw = await this.callJson(this.extractModel, EXTRACT_SYSTEM, payload);
+      const raw = await this.callJson(this.extractModels, EXTRACT_SYSTEM, payload);
       const parsed = JSON.parse(raw) as Partial<BatchExtractionResult>;
       return {
         userFacts: Array.isArray(parsed.userFacts) ? parsed.userFacts : [],
@@ -113,7 +130,7 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
     if (pairs.length === 0) return [];
     const sys =
       'For each candidate vs nearestExisting memory fact, return JSON array of { candidateId, action: "ADD"|"UPDATE"|"SUPERSEDE"|"NOOP", targetFactId?, mergedText? }. Use SUPERSEDE when a newer fact replaces an outdated fact.';
-    const raw = await this.callJson(this.extractModel, sys, JSON.stringify(pairs));
+    const raw = await this.callJson(this.extractModels, sys, JSON.stringify(pairs));
     const parsed = JSON.parse(raw) as ReconcileDecision[];
     return Array.isArray(parsed) ? parsed : [];
   }
@@ -125,7 +142,7 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
     const sys =
       'Compile a compact <= 250-word bulleted user profile card from these active facts and relationship state. Return JSON { "card": "..." }.';
     const raw = await this.callJson(
-      this.consolidateModel,
+      this.consolidateModels,
       sys,
       JSON.stringify({
         relationship,
@@ -139,7 +156,7 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
   async buildGuildCard(facts: readonly GuildSharedFact[]): Promise<string> {
     const sys =
       'Compile a compact <= 150-word Server Card summarizing these shared server facts. Return JSON { "card": "..." }.';
-    const raw = await this.callJson(this.consolidateModel, sys, JSON.stringify(facts));
+    const raw = await this.callJson(this.consolidateModels, sys, JSON.stringify(facts));
     const parsed = JSON.parse(raw) as { card?: string };
     return (parsed.card ?? '').trim();
   }
@@ -150,7 +167,7 @@ export class GeminiMemoryExtractorAdapter implements IMemoryExtractorPort {
     const sys =
       'Cluster redundant or closely related active facts into concise rolled-up facts. Return JSON array of { sourceFactIds: string[], rolledUpFact: { kind, text, scope, importance, confidence } }.';
     const raw = await this.callJson(
-      this.consolidateModel,
+      this.consolidateModels,
       sys,
       JSON.stringify(
         facts.map((f) => ({ id: f._id, kind: f.kind, text: f.text, scope: f.scope })),

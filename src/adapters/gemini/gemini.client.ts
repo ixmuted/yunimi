@@ -1,20 +1,30 @@
 import { GoogleGenAI } from '@google/genai';
-import type { Env } from '../../config/env.schema.js';
+import { parseGeminiApiKeys, type Env } from '../../config/env.schema.js';
 import { logger } from '../../shared/logger.js';
+import { GeminiKeyPool } from './key-pool.js';
 
-let singletonClient: GoogleGenAI | null = null;
+let singletonPool: GeminiKeyPool | null = null;
 
-export function getGeminiClient(env: Pick<Env, 'GEMINI_API_KEY'>): GoogleGenAI {
-  if (!singletonClient) {
-    singletonClient = new GoogleGenAI({
-      apiKey: env.GEMINI_API_KEY,
-      apiVersion: 'v1beta',
-    });
-    logger.info({ apiVersion: 'v1beta' }, 'Initialized singleton GoogleGenAI client');
+export function getGeminiKeyPool(
+  env: Pick<Partial<Env>, 'GEMINI_API_KEY' | 'GEMINI_API_KEYS'>,
+): GeminiKeyPool {
+  if (!singletonPool) {
+    const apiKeys = parseGeminiApiKeys(env);
+    singletonPool = new GeminiKeyPool({ apiKeys });
+    logger.info(
+      { keyCount: singletonPool.size, apiVersion: 'v1beta' },
+      'Initialized 3-tier GeminiKeyPool',
+    );
   }
-  return singletonClient;
+  return singletonPool;
+}
+
+export function getGeminiClient(
+  env: Pick<Partial<Env>, 'GEMINI_API_KEY' | 'GEMINI_API_KEYS'>,
+): GoogleGenAI {
+  return getGeminiKeyPool(env).getPrimaryClient();
 }
 
 export function resetGeminiClient(): void {
-  singletonClient = null;
+  singletonPool = null;
 }

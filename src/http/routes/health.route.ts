@@ -1,5 +1,6 @@
 import type { Client } from 'discord.js';
 import type { FastifyPluginAsync } from 'fastify';
+import type { KeyPoolHealthSnapshot } from '../../adapters/gemini/key-pool.js';
 import type { WatchdogState } from '../../jobs/memory-watchdog.job.js';
 
 export interface HealthStatsSnapshot {
@@ -16,11 +17,14 @@ export interface HealthStatsSnapshot {
     filesUriCache: number;
     hotIdempotency: number;
     memoryV2Bytes?: number;
+    toolRateLimitEntries?: number;
+    lastBotMessages?: number;
   };
   watchdog: {
     state: WatchdogState;
     mediaUploadsPaused: boolean;
   };
+  keyPool?: KeyPoolHealthSnapshot;
 }
 
 export interface HealthRouteOptions {
@@ -73,6 +77,7 @@ export const healthRoute: FastifyPluginAsync<HealthRouteOptions> = async (app, o
       queues: stats.queues,
       caches: stats.caches,
       watchdog: stats.watchdog,
+      keyPool: stats.keyPool,
     });
   });
 };

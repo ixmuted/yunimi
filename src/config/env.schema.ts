@@ -22,42 +22,81 @@ const booleanEnv = (defaultValue: boolean) =>
       return defaultValue;
     });
 
-export const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('production'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-  DISCORD_TOKEN: z.string().trim().min(1, 'DISCORD_TOKEN is required'),
-  DISCORD_CLIENT_ID: z.string().trim().min(1, 'DISCORD_CLIENT_ID is required'),
-  GEMINI_API_KEY: z.string().trim().min(1, 'GEMINI_API_KEY is required'),
-  MONGO_URI: z.string().trim().min(1, 'MONGO_URI is required'),
-  MONGO_DB_NAME: z.string().trim().min(1).default('yunimi'),
-  OWNER_GUILD_ID: z.string().trim().min(1, 'OWNER_GUILD_ID is required'),
-  GEMINI_WEBHOOK_SECRET: optionalNonEmptyString,
-  ENABLE_GOOGLE_SEARCH: booleanEnv(false),
-  ENABLE_FILE_SEARCH: booleanEnv(false),
-  FILE_SEARCH_STORE_NAME: optionalNonEmptyString,
-  PRIMARY_CHAT_MODEL: z
-    .enum(['gemini-4-hydrogen', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it'])
-    .default('gemini-4-hydrogen'),
-  CHAT_FALLBACK_MODELS: z
-    .string()
-    .default('gemma-4-31b-it,gemma-4-26b-a4b-it')
-    .transform((v) =>
-      v
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    ),
-  ENABLE_MEMORY: booleanEnv(true),
-  MEMORY_EXTRACTOR_MODE: z.enum(['gemma', 'batch']).default('gemma'),
-  GEMMA_EXTRACT_MODEL: z.string().trim().min(1).default('gemma-4-26b-a4b-it'),
-  GEMMA_CONSOLIDATE_MODEL: z.string().trim().min(1).default('gemma-4-31b-it'),
-  LOG_LEVEL: z
-    .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
-    .default('info'),
-  MONTHLY_BUDGET_USD: z.coerce.number().nonnegative().default(10),
-});
+export const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'production', 'test']).default('production'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    DISCORD_TOKEN: z.string().trim().min(1, 'DISCORD_TOKEN is required'),
+    DISCORD_CLIENT_ID: z.string().trim().min(1, 'DISCORD_CLIENT_ID is required'),
+    /** Single key (backwards-compatible) or merged with GEMINI_API_KEYS. */
+    GEMINI_API_KEY: optionalNonEmptyString,
+    /** Comma-separated pool of Gemini API keys for 3-tier automatic failover. */
+    GEMINI_API_KEYS: optionalNonEmptyString,
+    MONGO_URI: z.string().trim().min(1, 'MONGO_URI is required'),
+    MONGO_DB_NAME: z.string().trim().min(1).default('yunimi'),
+    OWNER_GUILD_ID: z.string().trim().min(1, 'OWNER_GUILD_ID is required'),
+    GEMINI_WEBHOOK_SECRET: optionalNonEmptyString,
+    GIPHY_API_KEY: optionalNonEmptyString,
+    ENABLE_GOOGLE_SEARCH: booleanEnv(false),
+    ENABLE_FILE_SEARCH: booleanEnv(false),
+    FILE_SEARCH_STORE_NAME: optionalNonEmptyString,
+    PRIMARY_CHAT_MODEL: z
+      .enum(['gemini-4-hydrogen', 'gemma-4-31b-it', 'gemma-4-26b-a4b-it'])
+      .default('gemini-4-hydrogen'),
+    CHAT_FALLBACK_MODELS: z
+      .string()
+      .default('gemma-4-31b-it,gemma-4-26b-a4b-it')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ENABLE_MEMORY: booleanEnv(true),
+    MEMORY_EXTRACTOR_MODE: z.enum(['gemma', 'batch']).default('gemma'),
+    GEMMA_EXTRACT_MODEL: z.string().trim().min(1).default('gemma-4-26b-a4b-it'),
+    GEMMA_CONSOLIDATE_MODEL: z.string().trim().min(1).default('gemma-4-31b-it'),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    MONTHLY_BUDGET_USD: z.coerce.number().nonnegative().default(10),
+  })
+  .superRefine((val, ctx) => {
+    const keys = parseGeminiApiKeys(val);
+    if (keys.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GEMINI_API_KEY'],
+        message: 'At least one API key must be provided via GEMINI_API_KEYS or GEMINI_API_KEY',
+      });
+    }
+  });
 
 export type Env = z.infer<typeof envSchema>;
+
+/** Parses and deduplicates Gemini API keys from GEMINI_API_KEYS + GEMINI_API_KEY. */
+export function parseGeminiApiKeys(
+  env: Pick<Partial<Env>, 'GEMINI_API_KEY' | 'GEMINI_API_KEYS'>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushKey = (raw: string | undefined): void => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+
+  if (env.GEMINI_API_KEYS) {
+    for (const part of env.GEMINI_API_KEYS.split(/[\n,;]+/)) {
+      pushKey(part);
+    }
+  }
+  pushKey(env.GEMINI_API_KEY);
+  return out;
+}
 
 export function loadEnv(
   source: Record<string, string | undefined> = process.env,

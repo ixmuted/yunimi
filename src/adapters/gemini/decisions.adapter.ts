@@ -6,7 +6,7 @@ import type {
   TriageResult,
 } from '../../core/ports/decision.port.js';
 import { logger } from '../../shared/logger.js';
-import { GeminiRetryCircuit } from './retry-circuit.js';
+import { GeminiKeyPool } from './key-pool.js';
 
 interface RawDecisionsClient {
   create(params: Record<string, unknown>): Promise<unknown>;
@@ -37,28 +37,24 @@ function readNoul(
   return answer.noul >= threshold;
 }
 
+/**
+ * Gemini Decision 1 front-door router & moderator (0 output tokens).
+ * Rotates automatically across all healthy keys in GeminiKeyPool on 429/5xx.
+ */
 export class GeminiDecisionsAdapter implements IDecisionPort {
-  private readonly decisions: RawDecisionsClient | undefined;
-  private readonly circuit: GeminiRetryCircuit;
+  private readonly pool: GeminiKeyPool;
 
-  constructor(client: GoogleGenAI, circuit?: GeminiRetryCircuit) {
-    this.decisions = (client as unknown as { decisions?: RawDecisionsClient }).decisions;
-    this.circuit = circuit ?? new GeminiRetryCircuit({ name: 'gemini-decisions', maxRetries: 2 });
+  constructor(clientOrPool: GoogleGenAI | GeminiKeyPool) {
+    this.pool =
+      clientOrPool instanceof GeminiKeyPool
+        ? clientOrPool
+        : new GeminiKeyPool({
+            apiKeys: ['injected-single-client'],
+            clientFactory: () => clientOrPool,
+          });
   }
 
   async triage(input: TriageInput): Promise<TriageResult> {
-    if (!this.decisions) {
-      return {
-        isSevereViolation: false,
-        isPromptInjection: false,
-        thinkingLevel: FORCED_THINKING_LEVEL,
-        needsUrlContext: input.hasUrls,
-        needsGoogleSearch: false,
-        memoryWorthy: false,
-        decisionTokens: 0,
-      };
-    }
-
     const prompt = [
       `Message: ${input.userMessage.slice(0, 2000)}`,
       `HasMedia: ${input.hasMedia}`,
@@ -66,8 +62,12 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
       `HasForwardedContent: ${input.hasForwardedContent}`,
     ].join('\n');
 
-    const raw = (await this.circuit.execute(() =>
-      this.decisions!.create({
+    const raw = (await this.pool.executeSingleModel(MODELS.DECISION, async (client) => {
+      const decisions = (client as unknown as { decisions?: RawDecisionsClient }).decisions;
+      if (!decisions) {
+        return null;
+      }
+      return decisions.create({
         model: MODELS.DECISION,
         input: prompt,
         questions: {
@@ -125,8 +125,20 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
             },
           },
         },
-      }),
-    )) as Record<string, unknown>;
+      });
+    })) as Record<string, unknown> | null;
+
+    if (!raw) {
+      return {
+        isSevereViolation: false,
+        isPromptInjection: false,
+        thinkingLevel: FORCED_THINKING_LEVEL,
+        needsUrlContext: input.hasUrls,
+        needsGoogleSearch: false,
+        memoryWorthy: false,
+        decisionTokens: 0,
+      };
+    }
 
     const answers = (raw['answers'] ?? {}) as Record<string, RawDecisionAnswer | undefined>;
     const usage = (raw['usage'] ?? {}) as Record<string, unknown>;
