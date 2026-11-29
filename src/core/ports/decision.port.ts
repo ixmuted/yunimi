@@ -5,6 +5,8 @@ export interface TriageInput {
   hasMedia: boolean;
   hasUrls: boolean;
   hasForwardedContent: boolean;
+  forwardedContent?: string;
+  replyContent?: string;
   guildId: string | null;
   isOwnerGuild: boolean;
   recentContextSummary?: string;

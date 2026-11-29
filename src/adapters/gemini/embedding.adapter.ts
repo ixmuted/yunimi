@@ -131,10 +131,35 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
         }),
       );
       const embeddings = res.embeddings ?? [];
-      for (let i = 0; i < inputs.length && i < embeddings.length; i++) {
-        const vals = embeddings[i]?.values;
-        if (vals && vals.length === this.dimensions) {
-          out.set(inputs[i]!.id, new Float32Array(vals));
+      if (embeddings.length === inputs.length) {
+        for (let i = 0; i < inputs.length; i++) {
+          const vals = embeddings[i]?.values;
+          if (vals && vals.length === this.dimensions) {
+            out.set(inputs[i]!.id, new Float32Array(vals));
+          }
+        }
+      } else {
+        // Fallback: if SDK/API collapsed multiple inputs into a single aggregated vector, embed individually
+        logger.debug(
+          { expected: inputs.length, received: embeddings.length },
+          'embedDocuments cardinality mismatch; falling back to per-item embedding',
+        );
+        for (let i = 0; i < inputs.length; i++) {
+          try {
+            const single = await this.pool.executeSingleModel(this.model, (client) =>
+              client.models.embedContent({
+                model: this.model,
+                contents: [contents[i]!],
+                config: { outputDimensionality: this.dimensions },
+              }),
+            );
+            const vals = single.embeddings?.[0]?.values;
+            if (vals && vals.length === this.dimensions) {
+              out.set(inputs[i]!.id, new Float32Array(vals));
+            }
+          } catch {
+            // Skip failed single item without failing entire batch
+          }
         }
       }
     } catch (err) {

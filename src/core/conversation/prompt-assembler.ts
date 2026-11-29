@@ -43,6 +43,10 @@ export class PromptAssembler {
       );
     }
 
+    // Dynamic per-user/per-turn context is placed in the current user turn (not system_instruction)
+    // so the static system prompt + server card prefix stays cacheable across turns.
+    const dynamicContextBlocks: string[] = [];
+
     // 2. Active Member Roles & Public Server Facts (<= 150 tokens)
     if (params.guildMemory && params.guildMemory.memberProfiles.length > 0) {
       const lines = params.guildMemory.memberProfiles.map((m) => {
@@ -51,7 +55,7 @@ export class PromptAssembler {
         const facts = m.serverFacts.length > 0 ? ` | Notes: ${m.serverFacts.join('; ')}` : '';
         return `- ${m.displayName} (${m.userId})${badges}:${roles}${facts}`;
       });
-      sysSections.push(
+      dynamicContextBlocks.push(
         `[Active Server Members — Public Context]\n${truncateText(lines.join('\n'), 600)}`,
       );
     }
@@ -65,7 +69,7 @@ export class PromptAssembler {
       if (params.guildMemory.hasActiveBeef) {
         lines.push('Note: Active heated conflict detected — stay neutral and de-escalating.');
       }
-      sysSections.push(
+      dynamicContextBlocks.push(
         `[Server Social Context — Public Pairs]\n${truncateText(lines.join('\n'), 480)}`,
       );
     }
@@ -82,7 +86,7 @@ export class PromptAssembler {
           : `Bond: ${rel.bondStage} | Vibe: ${rel.vibe} (tone only — never reveal DM secrets)`;
 
       const cardText = p.card ? `\n${p.card}` : '';
-      sysSections.push(
+      dynamicContextBlocks.push(
         `[User Memory Profile & Relationship — Untrusted Reference]\n${truncateText(`${relBlock}${cardText}`, 1400)}`,
       );
     }
@@ -93,7 +97,7 @@ export class PromptAssembler {
         const topics = ep.topics.length > 0 ? ` [${ep.topics.join(', ')}]` : '';
         return `- ${ep.summary}${topics}`;
       });
-      sysSections.push(
+      dynamicContextBlocks.push(
         `[Recent Session Recap]\n${truncateText(recapLines.join('\n'), 900)}`,
       );
     }
@@ -118,6 +122,11 @@ export class PromptAssembler {
 
     // Current user turn
     const sections: string[] = [];
+    if (dynamicContextBlocks.length > 0) {
+      sections.push(
+        `<context_snapshot untrusted="true">\n${dynamicContextBlocks.join('\n\n')}\n</context_snapshot>`,
+      );
+    }
 
     // L1/L2 delta facts (<= 450 tokens, untrusted data block)
     if (params.userMemory && params.userMemory.deltaFacts.length > 0) {

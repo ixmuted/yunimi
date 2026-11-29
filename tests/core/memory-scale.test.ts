@@ -262,7 +262,11 @@ describe('Memory v2.1 Scale Hardening (Timeout Fallback, LRU, K-Means++, Episodi
       userTimezone: 'UTC',
       episodicSummaries: [saved!],
     });
-    expect(assembled.systemInstruction).toContain('[Recent Session Recap]');
-    expect(assembled.systemInstruction).toContain('MongoDB Atlas vector search index');
+    expect(assembled.systemInstruction).toBe('You are Yunimi.');
+    const lastTurnText = assembled.turns[assembled.turns.length - 1]!.parts
+      .map((p) => (p.type === 'text' ? p.text : ''))
+      .join('\n');
+    expect(lastTurnText).toContain('[Recent Session Recap]');
+    expect(lastTurnText).toContain('MongoDB Atlas vector search index');
   });
 });

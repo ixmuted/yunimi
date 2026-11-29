@@ -57,7 +57,7 @@ const NEVER_STORE_PATTERNS: ReadonlyArray<{
   {
     category: 'financial_account',
     pattern:
-      /\b(?:(?:\d[ -]*?){13,19}|cvv\s*[:=]?\s*\d{3,4}|routing\s+number|iban\s*[:=]?\s*[a-z]{2}\d{2}|bank\s+account\s*(?:no|number))\b/i,
+      /\b(?:cvv\s*[:=]?\s*\d{3,4}|routing\s+number|iban\s*[:=]?\s*[a-z]{2}\d{2}|bank\s+account\s*(?:no|number))\b/i,
   },
   {
     category: 'credential_secret',
@@ -148,11 +148,44 @@ export function canReadGuildLayer(
   return ctx.kind === 'guild' && ctx.guildId === targetGuildId;
 }
 
+function passesLuhn(digits: string): boolean {
+  let sum = 0;
+  let shouldDouble = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = digits.charCodeAt(i) - 48;
+    if (n < 0 || n > 9) return false;
+    if (shouldDouble) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    shouldDouble = !shouldDouble;
+  }
+  return sum % 10 === 0;
+}
+
+function hasLuhnCreditCard(text: string): boolean {
+  const candidates = text.match(/(?<!\d)(?:\d[ -]?){13,19}(?!\d)/g);
+  if (!candidates) return false;
+  for (const raw of candidates) {
+    const hasSeparator = /[ -]/.test(raw);
+    const digits = raw.replace(/[ -]/g, '');
+    if (digits.length < 13 || digits.length > 19) continue;
+    // Contiguous 17-19 digit numbers are commonly Discord snowflakes unless formatted like a card
+    if (!hasSeparator && digits.length >= 17) continue;
+    if (passesLuhn(digits)) return true;
+  }
+  return false;
+}
+
 export function checkNeverStore(text: string): NeverStoreCheck {
   for (const rule of NEVER_STORE_PATTERNS) {
     if (rule.pattern.test(text)) {
       return { blocked: true, category: rule.category };
     }
+  }
+  if (hasLuhnCreditCard(text)) {
+    return { blocked: true, category: 'financial_account' };
   }
   return { blocked: false };
 }

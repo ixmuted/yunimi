@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { LIMITS } from '../../config/limits.config.js';
-import type { ModelId } from '../../config/models.config.js';
+import { MODELS, type ModelId } from '../../config/models.config.js';
 import {
   BudgetExceededError,
   RateLimitError,
@@ -118,19 +118,13 @@ export class MessageOrchestrator {
       return;
     }
 
-    try {
-      this.deps.budgetGuard.assertWithinBudget();
-    } catch (err) {
-      if (err instanceof BudgetExceededError) {
-        await this.deps.transport.sendNotice(
-          message.channelId,
-          message.messageId,
-          err.userMessage,
-          true,
-        );
-        return;
-      }
-      throw err;
+    // Budget guard degrades gracefully to free Gemma 4 instead of blocking the bot
+    const budgetDegradedToGemma = this.deps.budgetGuard.isTripped();
+    if (budgetDegradedToGemma) {
+      logger.warn(
+        { userId: message.authorId, guildId: message.guildId },
+        'Monthly budget guard tripped; degrading chat turn to free Gemma 4 fallback',
+      );
     }
 
     try {
@@ -146,6 +140,45 @@ export class MessageOrchestrator {
         return;
       }
       throw err;
+    }
+
+    // Run Decision 1 triage BEFORE consuming daily quota or starting typing indicators
+    const forwardedContent = message.forwards
+      .map((f) => [f.content, f.embedsText].filter(Boolean).join('\n'))
+      .filter(Boolean)
+      .join('\n---\n');
+    const replyContent = message.replyContext
+      ? [
+          message.replyContext.content,
+          message.replyContext.embedsText,
+          message.replyContext.forwardedText,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : undefined;
+
+    const triage = await this.deps.triageService.evaluate({
+      userMessage: message.cleanContent,
+      hasMedia:
+        message.media.length > 0 ||
+        (message.replyContext?.media.length ?? 0) > 0 ||
+        message.forwards.some((f) => f.media.length > 0),
+      hasUrls: message.detectedUrls.length > 0,
+      hasForwardedContent: message.forwards.length > 0,
+      forwardedContent: forwardedContent || undefined,
+      replyContent: replyContent || undefined,
+      guildId: message.guildId,
+      isOwnerGuild: message.isOwnerGuild,
+    });
+
+    if (triage.isSevereViolation || triage.isPromptInjection) {
+      await this.deps.transport.sendNotice(
+        message.channelId,
+        message.messageId,
+        "I can't help with that request because it triggered a safety filter.",
+        true,
+      );
+      return;
     }
 
     const quota = await this.deps.quotaService.checkAndConsume(
@@ -206,16 +239,11 @@ export class MessageOrchestrator {
           ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
           : { kind: 'dm', userId: message.authorId };
 
-        const [triage, userMemory, guildMemory, episodicSummaries, fileSearchChunks] = await Promise.all([
-          this.deps.triageService.evaluate({
-            userMessage: message.cleanContent,
-            hasMedia: mediaResult.parts.length > 0,
-            hasUrls: message.detectedUrls.length > 0,
-            hasForwardedContent: message.forwards.length > 0,
-            guildId: message.guildId,
-            isOwnerGuild: message.isOwnerGuild,
-          }),
-          this.deps.memoryService && userMemoryOn
+        // Gate memory prefetch on triage.needsMemoryPrefetch so skipped turns burn 0 embedding calls
+        const shouldPrefetchMemory = userMemoryOn && triage.needsMemoryPrefetch !== false;
+
+        const [userMemory, guildMemory, episodicSummaries, fileSearchChunks] = await Promise.all([
+          this.deps.memoryService && shouldPrefetchMemory
             ? this.deps.memoryService.prefetch({
                 ctx: memoryCtx,
                 queryText: message.cleanContent,
@@ -238,27 +266,12 @@ export class MessageOrchestrator {
           this.deps.enableFileSearch &&
           message.isOwnerGuild &&
           this.deps.fileSearch &&
-          this.deps.fileSearchStoreName &&
           message.cleanContent.length > 0
             ? this.deps.fileSearch
-                .search(message.cleanContent, this.deps.fileSearchStoreName, 3)
+                .search(message.cleanContent, this.deps.fileSearchStoreName ?? 'default', 3)
                 .catch(() => [])
             : Promise.resolve([]),
         ]);
-
-        if (triage.isSevereViolation) {
-          throw new SafetyBlockedError(
-            'decision_severe_violation',
-            triage.reason ?? 'Blocked by Decision 1 severe safety filter',
-          );
-        }
-
-        if (triage.isPromptInjection) {
-          throw new SafetyBlockedError(
-            'decision_prompt_injection',
-            'Blocked prompt injection attempt',
-          );
-        }
 
         const assembled = this.deps.promptAssembler.assemble({
           baseSystemPrompt: this.deps.systemPrompt,
@@ -267,25 +280,28 @@ export class MessageOrchestrator {
           mediaParts: mediaResult.parts,
           fileSearchChunks,
           userTimezone: effective.timezone,
-          userMemory:
-            userMemory && triage.needsMemoryPrefetch === false
-              ? { ...userMemory, deltaFacts: [] }
-              : userMemory,
+          userMemory,
           guildMemory,
           episodicSummaries,
         });
 
-        const urlContextEnabled = triage.needsUrlContext || message.detectedUrls.length > 0;
+        const urlContextEnabled = triage.needsUrlContext && message.detectedUrls.length > 0;
         const sideEffects = createEmptySideEffects();
+        const activeModel: ModelId = budgetDegradedToGemma
+          ? MODELS.GEMMA_31B
+          : (this.deps.primaryChatModel ?? MODELS.PRIMARY);
 
         const loopResult = await this.deps.toolLoop.run({
-          model: this.deps.primaryChatModel,
+          model: activeModel,
           systemInstruction: assembled.systemInstruction,
           initialInput: assembled.turns,
           enableUrlContext: urlContextEnabled,
           enableGoogleSearch: this.deps.enableGoogleSearch && triage.needsGoogleSearch,
+          // Only attach Gemini's paid server-side file_search tool when a Gemini store resource is explicitly configured
           fileSearchStoreName:
-            this.deps.enableFileSearch && message.isOwnerGuild
+            this.deps.enableFileSearch &&
+            message.isOwnerGuild &&
+            this.deps.fileSearchStoreName?.startsWith('fileSearchStores/')
               ? this.deps.fileSearchStoreName
               : undefined,
           streamHandle,

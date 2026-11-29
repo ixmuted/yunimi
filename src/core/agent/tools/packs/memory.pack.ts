@@ -33,9 +33,11 @@ export class MemoryCapabilityPack implements ICapabilityPack<MemoryAction> {
     },
     save: {
       access: 'everyone',
+      blockWhenUrlContextActive: true,
     },
     forget: {
       access: 'everyone',
+      blockWhenUrlContextActive: true,
     },
     social: {
       access: 'everyone',
@@ -54,9 +56,8 @@ export class MemoryCapabilityPack implements ICapabilityPack<MemoryAction> {
 
   buildDeclaration(ctx: ToolExecutionContext): ToolDeclaration {
     const actions: MemoryAction[] = [];
-    if (ctx.features.userMemoryEnabled) {
-      if (!ctx.urlContextActive) actions.push('search');
-      actions.push('save', 'forget');
+    if (ctx.features.userMemoryEnabled && !ctx.urlContextActive) {
+      actions.push('search', 'save', 'forget');
     }
     if (ctx.features.serverMemoryEnabled && !ctx.isDm && ctx.guildId) {
       actions.push('social');
@@ -162,12 +163,17 @@ export class MemoryCapabilityPack implements ICapabilityPack<MemoryAction> {
         const rawKind = String(args['kind'] ?? 'other') as MemoryFactKind;
         const kind: MemoryFactKind = VALID_KINDS.has(rawKind) ? rawKind : 'other';
         const scopeArg = String(args['scope'] ?? 'this_context');
-        const scope: MemoryScope =
-          scopeArg === 'global'
-            ? { kind: 'global' }
-            : ctx.memoryCtx.kind === 'dm'
-              ? { kind: 'dm' }
-              : { kind: 'guild', guildId: ctx.memoryCtx.guildId };
+        const userApprovedGlobal =
+          /\b(global|everywhere|all servers|across servers|every server)\b/i.test(
+            ctx.currentMessage.cleanContent,
+          );
+        const allowGlobal =
+          scopeArg === 'global' && (ctx.memoryCtx.kind !== 'dm' || userApprovedGlobal);
+        const scope: MemoryScope = allowGlobal
+          ? { kind: 'global' }
+          : ctx.memoryCtx.kind === 'dm'
+            ? { kind: 'dm' }
+            : { kind: 'guild', guildId: ctx.memoryCtx.guildId };
 
         const res = await this.memoryService.saveExplicit(ctx.memoryCtx, {
           text,

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { DiscordActionsAdapter } from './adapters/discord/discord-actions.adapter.js';
 import { GeminiDecisionsAdapter } from './adapters/gemini/decisions.adapter.js';
 import { GeminiEmbeddingAdapter } from './adapters/gemini/embedding.adapter.js';
-import { GeminiFileSearchAdapter } from './adapters/gemini/file-search.adapter.js';
+import { MongoKnowledgeSearchAdapter } from './adapters/mongo/repositories/knowledge.repo.js';
 import { GeminiFilesAdapter } from './adapters/gemini/files.adapter.js';
 import { getGeminiKeyPool } from './adapters/gemini/gemini.client.js';
 import { GeminiInteractionsAdapter } from './adapters/gemini/interactions.adapter.js';
@@ -123,8 +123,8 @@ async function bootstrap(): Promise<void> {
   const llmAdapter = new GeminiInteractionsAdapter(geminiKeyPool, chatChain);
   const decisionAdapter = new GeminiDecisionsAdapter(geminiKeyPool);
   const filesAdapter = new GeminiFilesAdapter(primaryGeminiClient);
-  const fileSearchAdapter = new GeminiFileSearchAdapter(primaryGeminiClient);
   const embeddingAdapter = new GeminiEmbeddingAdapter(geminiKeyPool);
+  const fileSearchAdapter = new MongoKnowledgeSearchAdapter(mongo, embeddingAdapter);
   const memoryExtractorAdapter = new GeminiMemoryExtractorAdapter(geminiKeyPool, {
     mode: env.MEMORY_EXTRACTOR_MODE,
     gemmaExtractModel: env.GEMMA_EXTRACT_MODEL,

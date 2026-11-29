@@ -1,6 +1,6 @@
 // Pure hexagonal port — ZERO MongoDB/Discord imports.
 
-export type ReminderStatus = 'pending' | 'sent' | 'failed';
+export type ReminderStatus = 'pending' | 'sent' | 'failed' | 'cancelled';
 
 export interface ScheduledReminder {
   _id: string;
@@ -26,6 +26,8 @@ export interface UserBirthdayRecord {
 
 export interface IReminderRepository {
   countPendingForUser(userId: string): Promise<number>;
+  listPendingForUser?(userId: string, limit?: number): Promise<ScheduledReminder[]>;
+  cancelReminder?(userId: string, reminderId: string): Promise<boolean>;
   createReminder(reminder: ScheduledReminder): Promise<void>;
   claimDueReminders(now: Date, limit: number): Promise<ScheduledReminder[]>;
   markStatus(id: string, status: ReminderStatus): Promise<void>;

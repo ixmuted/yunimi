@@ -38,6 +38,26 @@ export class MongoReminderRepository implements IReminderRepository {
     return col.countDocuments({ userId, status: 'pending' });
   }
 
+  async listPendingForUser(userId: string, limit = 10): Promise<ScheduledReminder[]> {
+    const col = this.reminders();
+    if (!col) return [];
+    return col
+      .find({ userId, status: 'pending' })
+      .sort({ fireAt: 1 })
+      .limit(limit)
+      .toArray();
+  }
+
+  async cancelReminder(userId: string, reminderId: string): Promise<boolean> {
+    const col = this.reminders();
+    if (!col) return false;
+    const res = await col.updateOne(
+      { _id: reminderId, userId, status: 'pending' },
+      { $set: { status: 'cancelled' } },
+    );
+    return res.modifiedCount > 0;
+  }
+
   async createReminder(reminder: ScheduledReminder): Promise<void> {
     const col = this.reminders();
     if (!col) return;
@@ -118,7 +138,7 @@ export class MongoReminderRepository implements IReminderRepository {
     if (!col) return;
     await col.updateOne(
       { _id: userId },
-      { $set: { 'birthday.lastAnnouncedYear': year } },
+      { $set: { 'birthday.lastAnnouncedYear': year, updatedAt: new Date() } },
     );
   }
 }

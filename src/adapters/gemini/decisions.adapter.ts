@@ -63,13 +63,20 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
   }
 
   async triage(input: TriageInput): Promise<TriageResult> {
-    const prompt = [
+    const promptLines = [
       `Message: ${input.userMessage.slice(0, 2000)}`,
       `HasMedia: ${input.hasMedia}`,
       `HasUrls: ${input.hasUrls}`,
       `HasForwardedContent: ${input.hasForwardedContent}`,
       `InServer: ${Boolean(input.guildId)}`,
-    ].join('\n');
+    ];
+    if (input.replyContent) {
+      promptLines.push(`ReplyingTo: ${input.replyContent.slice(0, 800)}`);
+    }
+    if (input.forwardedContent) {
+      promptLines.push(`ForwardedContent: ${input.forwardedContent.slice(0, 1200)}`);
+    }
+    const prompt = promptLines.join('\n');
 
     const raw = (await this.pool.executeSingleModel(MODELS.DECISION, async (client) => {
       const decisions = (client as unknown as { decisions?: RawDecisionsClient }).decisions;
@@ -228,7 +235,7 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
     const isSevereViolation = readNoul(answers, 'is_severe_violation', THRESHOLDS.SEVERE_VIOLATION);
     const isPromptInjection = readNoul(answers, 'is_prompt_injection', THRESHOLDS.PROMPT_INJECTION);
     const needsUrlContext =
-      readNoul(answers, 'needs_url_context', THRESHOLDS.URL_CONTEXT) || input.hasUrls;
+      input.hasUrls && readNoul(answers, 'needs_url_context', THRESHOLDS.URL_CONTEXT);
     const needsGoogleSearch = readNoul(answers, 'needs_google_search', THRESHOLDS.GOOGLE_SEARCH);
     const memoryWorthy = readNoul(answers, 'memory_worthy', THRESHOLDS.MEMORY_WORTHY);
     const needsMemoryPrefetch = readNoul(

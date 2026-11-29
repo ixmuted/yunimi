@@ -81,14 +81,16 @@ export class ToolLoopOrchestrator {
     let toolCallsExecuted = 0;
     let modelUsed: ModelId = params.model ?? MODELS.PRIMARY;
 
-    for (let step = 0; step < LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS; step++) {
+    const maxSteps = LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS;
+    for (let step = 0; step <= maxSteps; step++) {
+      const isFinalSynthesisStep = step === maxSteps;
       const createParams: LlmCreateParams = {
         model: params.model ?? MODELS.PRIMARY,
         systemInstruction: params.systemInstruction,
         input: currentInput,
         statelessFallbackInput: statelessHistory,
         previousInteractionId,
-        tools: [...session.declarations],
+        tools: isFinalSynthesisStep ? [] : [...session.declarations],
         enableUrlContext: ctx.urlContextActive && !ctx.sideEffects.searchMemoryExecuted,
         enableGoogleSearch: params.enableGoogleSearch,
         fileSearchStoreName: params.fileSearchStoreName,
@@ -104,6 +106,9 @@ export class ToolLoopOrchestrator {
 
       for await (const event of this.llm.streamInteraction(createParams)) {
         if (event.type === 'text_delta') {
+          if (!stepText && accumulatedText.length > 0 && !/\s$/.test(accumulatedText) && !/^\s/.test(event.text)) {
+            accumulatedText += '\n\n';
+          }
           stepText += event.text;
           accumulatedText += event.text;
           if (!ctx.sideEffects.abortReply) {
@@ -125,6 +130,9 @@ export class ToolLoopOrchestrator {
           totalUsage.outputTokens += event.result.usage.outputTokens;
 
           if (!stepText && event.result.text) {
+            if (accumulatedText.length > 0 && !/\s$/.test(accumulatedText)) {
+              accumulatedText += '\n\n';
+            }
             stepText = event.result.text;
             accumulatedText += event.result.text;
           }
@@ -141,7 +149,7 @@ export class ToolLoopOrchestrator {
       }
 
       if (stepInteractionId) interactionIds.push(stepInteractionId);
-      if (stepToolCalls.length === 0) break;
+      if (stepToolCalls.length === 0 || isFinalSynthesisStep) break;
 
       previousInteractionId = stepInteractionId || previousInteractionId;
 

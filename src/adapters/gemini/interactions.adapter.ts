@@ -49,6 +49,74 @@ export function stripGemmaGhostThoughts(text: string): string {
   return text.replace(GEMMA_GHOST_THOUGHT_RE, '');
 }
 
+const THOUGHT_OPEN = '<|channel>thought';
+const THOUGHT_CLOSE = '<channel|>';
+
+/**
+ * Stateful streaming filter that strips `<|channel>thought...<channel|>` blocks
+ * even when the opening or closing markers are split across consecutive SSE deltas.
+ */
+export class GemmaStreamThoughtFilter {
+  private insideThought = false;
+  private pending = '';
+
+  push(chunk: string): string {
+    if (!chunk) return '';
+    this.pending += chunk;
+    let output = '';
+
+    while (this.pending.length > 0) {
+      if (this.insideThought) {
+        const closeIdx = this.pending.indexOf(THOUGHT_CLOSE);
+        if (closeIdx !== -1) {
+          this.pending = this.pending.slice(closeIdx + THOUGHT_CLOSE.length);
+          this.insideThought = false;
+          continue;
+        }
+        // Retain only the tail that could be a prefix of THOUGHT_CLOSE
+        if (this.pending.length > THOUGHT_CLOSE.length) {
+          this.pending = this.pending.slice(-(THOUGHT_CLOSE.length - 1));
+        }
+        break;
+      }
+
+      const openIdx = this.pending.indexOf(THOUGHT_OPEN);
+      if (openIdx !== -1) {
+        output += this.pending.slice(0, openIdx);
+        this.pending = this.pending.slice(openIdx + THOUGHT_OPEN.length);
+        this.insideThought = true;
+        continue;
+      }
+
+      // Hold back a potential partial prefix of THOUGHT_OPEN at the end of pending
+      let hold = 0;
+      const maxCheck = Math.min(this.pending.length, THOUGHT_OPEN.length - 1);
+      for (let len = maxCheck; len >= 1; len--) {
+        if (THOUGHT_OPEN.startsWith(this.pending.slice(-len))) {
+          hold = len;
+          break;
+        }
+      }
+      output += this.pending.slice(0, this.pending.length - hold);
+      this.pending = hold > 0 ? this.pending.slice(-hold) : '';
+      break;
+    }
+
+    return output;
+  }
+
+  flush(): string {
+    if (this.insideThought) {
+      this.pending = '';
+      this.insideThought = false;
+      return '';
+    }
+    const rest = this.pending;
+    this.pending = '';
+    return rest;
+  }
+}
+
 /**
  * Sanitizes JSON schema for Gemma 4 / Gemini constrained-decoding state machines:
  * - Strips `$schema` and `additionalProperties` (avoids MALFORMED_FUNCTION_CALL)
@@ -143,21 +211,22 @@ function serializePart(
         ? 'audio'
         : 'document';
 
-  // Gemma 4 on Gemini API supports text + images only (no audio, PDF, or raw video)
+  // Gemma 4 (26B-A4B / 31B) supports text, images, and video (no audio or PDF documents)
   if (gemma) {
-    if (mediaType !== 'image' || stripImagesOnGemma) {
+    const supported = mediaType === 'image' || mediaType === 'video';
+    if (!supported || stripImagesOnGemma) {
       return {
         type: 'text',
         text: `[Attached ${mediaType}: ${m.fileName ?? m.mimeType} — skipped on Gemma fallback]`,
       };
     }
-    const imgPayload: Record<string, unknown> = {
-      type: 'image',
+    const mediaOut: Record<string, unknown> = {
+      type: mediaType,
       mime_type: m.mimeType,
     };
-    if (m.uri) imgPayload['uri'] = m.uri;
-    if (m.dataBase64) imgPayload['data'] = m.dataBase64;
-    return imgPayload;
+    if (m.uri) mediaOut['uri'] = m.uri;
+    if (m.dataBase64) mediaOut['data'] = m.dataBase64;
+    return mediaOut;
   }
 
   // Gemini 4 Hydrogen official schema (synced with user commit c9f8f70)
@@ -609,6 +678,9 @@ export class GeminiInteractionsAdapter implements ILlmPort {
         let emittedAnyText = false;
         let interactionId = '';
         let fullText = '';
+        const gemmaThoughtFilter = isGemmaModel(targetModel)
+          ? new GemmaStreamThoughtFilter()
+          : null;
         let finalUsage: LlmUsage = {
           inputTokens: 0,
           cachedTokens: 0,
@@ -666,8 +738,8 @@ export class GeminiInteractionsAdapter implements ILlmPort {
               extractCitations(delta, seenUrls, citations);
 
               if (delta['type'] === 'text' && typeof delta['text'] === 'string') {
-                const cleanedDelta = isGemmaModel(targetModel)
-                  ? stripGemmaGhostThoughts(delta['text'])
+                const cleanedDelta = gemmaThoughtFilter
+                  ? gemmaThoughtFilter.push(delta['text'])
                   : delta['text'];
                 if (cleanedDelta) {
                   emittedAnyText = true;
@@ -716,6 +788,12 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             }
 
             if (evType === 'interaction.complete' || evType === 'interaction.completed') {
+              const trailing = gemmaThoughtFilter ? gemmaThoughtFilter.flush() : '';
+              if (trailing) {
+                emittedAnyText = true;
+                fullText += trailing;
+                yield { type: 'text_delta', text: trailing };
+              }
               const inter = (ev['interaction'] as Record<string, unknown> | undefined) ?? ev;
               if (typeof inter['id'] === 'string') interactionId = inter['id'];
               if (inter['usage']) finalUsage = extractUsage(inter['usage']);

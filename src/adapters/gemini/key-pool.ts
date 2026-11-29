@@ -359,7 +359,7 @@ export function classifyPoolError(err: unknown, now = Date.now()): ClassifiedKey
 /**
  * Modular 3-Tier Multi-Gemini API Key Pool:
  * - Tier 1: Transient/RPM soft exponential backoff (15s -> 30s -> 60s ±20% jitter, honors Retry-After)
- * - Tier 2: Quota/RPD long cooldown (30m or next 00:00 UTC + jitter) + Tier 1->2 escalation
+ * - Tier 2: Quota/RPD long cooldown (30m or next 00:00 Pacific + jitter) + Tier 1->2 escalation
  * - Tier 3: Auth/Billing quarantine (6h + Half-Open single-probe recovery; permanent on invalid key)
  * - 2D Failover: exhausts healthy keys on model M before stepping down to model M+1.
  */
@@ -582,7 +582,7 @@ export class GeminiKeyPool {
     // Tier 2: Quota / RPD Cooldown (per key+model)
     if (classified.tier === 2) {
       const durationMs = classified.isDailyQuota
-        ? this.msUntilNextUtcMidnight(now)
+        ? this.msUntilNextPacificMidnight(now)
         : this.applyJitter(classified.retryAfterMs ?? this.tier2GenericMs, 0.05);
 
       bucket.cooldownTier = 2;
@@ -885,10 +885,22 @@ export class GeminiKeyPool {
     return Math.max(1_000, Math.round(baseMs * (1 + delta)));
   }
 
-  private msUntilNextUtcMidnight(now: number): number {
-    const d = new Date(now);
-    const nextMidnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+  /** Google Gemini API RPD quotas reset at midnight US Pacific time (America/Los_Angeles). */
+  private msUntilNextPacificMidnight(now: number): number {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(now)).map((p) => [p.type, p.value]));
+    const hour = Number(parts['hour'] ?? 0) % 24;
+    const minute = Number(parts['minute'] ?? 0);
+    const second = Number(parts['second'] ?? 0);
+    const elapsedTodayMs = ((hour * 60 + minute) * 60 + second) * 1000;
+    const remainingMs = Math.max(60_000, 86_400_000 - elapsedTodayMs);
     const jitterMs = 30_000 + Math.floor(this.random() * 90_000);
-    return Math.max(60_000, nextMidnight - now + jitterMs);
+    return remainingMs + jitterMs;
   }
 }

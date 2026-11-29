@@ -14,7 +14,7 @@ import type {
   ToolPermissionSpec,
 } from '../tool.types.js';
 
-type TimeScheduleAction = 'now' | 'set_tz' | 'msg_time' | 'elapsed' | 'remind' | 'birthday';
+type TimeScheduleAction = 'now' | 'set_tz' | 'msg_time' | 'elapsed' | 'remind' | 'list_reminders' | 'cancel_reminder' | 'birthday';
 
 const DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 const DISCORD_EPOCH_MS = 1420070400000;
@@ -100,14 +100,17 @@ export class TimeScheduleCapabilityPack implements ICapabilityPack<TimeScheduleA
 
   public readonly actionPermissions: Readonly<Record<TimeScheduleAction, ToolPermissionSpec>> = {
     now: { access: 'everyone' },
-    set_tz: { access: 'everyone' },
+    set_tz: { access: 'everyone', blockWhenUrlContextActive: true },
     msg_time: { access: 'everyone' },
     elapsed: { access: 'everyone' },
     remind: {
       access: 'everyone',
+      blockWhenUrlContextActive: true,
       rateLimit: { maxCalls: 3, windowMs: 60_000, scope: 'user' },
     },
-    birthday: { access: 'everyone' },
+    list_reminders: { access: 'everyone' },
+    cancel_reminder: { access: 'everyone', blockWhenUrlContextActive: true },
+    birthday: { access: 'everyone', blockWhenUrlContextActive: true },
   };
 
   constructor(
@@ -119,10 +122,14 @@ export class TimeScheduleCapabilityPack implements ICapabilityPack<TimeScheduleA
     return true;
   }
 
-  buildDeclaration(): ToolDeclaration {
-    const actions: TimeScheduleAction[] = this.reminderRepo
-      ? ['now', 'set_tz', 'msg_time', 'elapsed', 'remind', 'birthday']
-      : ['now', 'set_tz', 'msg_time', 'elapsed'];
+  buildDeclaration(ctx?: ToolExecutionContext): ToolDeclaration {
+    const urlLocked = Boolean(ctx?.urlContextActive);
+    const actions: TimeScheduleAction[] = ['now', 'msg_time', 'elapsed'];
+    if (!urlLocked) actions.push('set_tz');
+    if (this.reminderRepo) {
+      actions.push('list_reminders');
+      if (!urlLocked) actions.push('remind', 'cancel_reminder', 'birthday');
+    }
 
     return {
       name: this.name,
@@ -150,6 +157,10 @@ export class TimeScheduleCapabilityPack implements ICapabilityPack<TimeScheduleA
           text: {
             type: 'string',
             description: 'Reminder message text',
+          },
+          reminder_id: {
+            type: 'string',
+            description: 'Reminder ID for cancel_reminder',
           },
           month: {
             type: 'integer',
@@ -300,6 +311,51 @@ export class TimeScheduleCapabilityPack implements ICapabilityPack<TimeScheduleA
             message: text,
           },
         };
+      }
+
+      case 'list_reminders': {
+        if (!this.reminderRepo?.listPendingForUser) {
+          return { ok: false, code: 'EXECUTION_ERROR', error: 'Reminders are not configured.' };
+        }
+        const pending = await this.reminderRepo.listPendingForUser(
+          ctx.userId,
+          LIMITS.TOOLS.MAX_PENDING_REMINDERS_PER_USER,
+        );
+        return {
+          ok: true,
+          data: {
+            count: pending.length,
+            reminders: pending.map((r) => ({
+              reminderId: r._id,
+              message: r.message,
+              fireAtIso: r.fireAt.toISOString(),
+              fireAtLocal: formatDateInTimezone(r.fireAt, ctx.timezone),
+            })),
+          },
+        };
+      }
+
+      case 'cancel_reminder': {
+        if (!this.reminderRepo?.cancelReminder) {
+          return { ok: false, code: 'EXECUTION_ERROR', error: 'Reminders are not configured.' };
+        }
+        const reminderId = String(args['reminder_id'] ?? '').trim();
+        if (!reminderId) {
+          return {
+            ok: false,
+            code: 'EXECUTION_ERROR',
+            error: 'reminder_id is required for cancel_reminder.',
+          };
+        }
+        const cancelled = await this.reminderRepo.cancelReminder(ctx.userId, reminderId);
+        if (!cancelled) {
+          return {
+            ok: false,
+            code: 'EXECUTION_ERROR',
+            error: `No pending reminder found with ID "${reminderId}".`,
+          };
+        }
+        return { ok: true, data: { cancelled: true, reminderId } };
       }
 
       case 'birthday': {

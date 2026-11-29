@@ -108,7 +108,7 @@ sequenceDiagram
     Orch->>Pool: acquire(model = gemini-4-hydrogen)
     Pool-->>Orch: key#2 (Tier 0 HEALTHY)
     Orch->>API: stream(gemini-4-hydrogen, key#2)
-    API-->>Orch: RPD Exhausted -> Tier 2 (30m / 00:00 UTC)
+    API-->>Orch: RPD Exhausted -> Tier 2 (30m / 00:00 Pacific)
     Note over Pool: All keys on gemini-4-hydrogen exhausted
     Orch->>Pool: acquire(model = gemma-4-31b-it)
     Pool-->>Orch: key#1 (Healthy on gemma-4-31b-it)
@@ -120,7 +120,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | **Tier 0** | `HEALTHY` | Normal operation | Selected via least-recently-used / healthiest-first ordering. |
 | **Tier 1** | `TRANSIENT` | HTTP `429` (RPM/TPM), `500`, `502`, `503`, `504`, network timeout | Exponential backoff `15s → 30s → 60s` (±20% jitter). Honors upstream `Retry-After` headers up to 5 minutes. Escalates to Tier 2 after **3 Tier-1 hits within 5 minutes**. |
-| **Tier 2** | `DAILY_EXHAUSTED` | RPD / daily quota exhaustion or Tier 1→2 escalation | Cooldown for **30 minutes** or until next `00:00 UTC` quota reset. |
+| **Tier 2** | `DAILY_EXHAUSTED` | RPD / daily quota exhaustion or Tier 1→2 escalation | Cooldown for **30 minutes** or until next `00:00 Pacific` (`America/Los_Angeles`) quota reset. |
 | **Tier 3** | `QUARANTINED` | Auth failure (`401`/`403`), billing lock, or `API_KEY_INVALID` | **6-hour quarantine** with **Half-Open single-probe recovery**; keys returning `API_KEY_INVALID` are permanently disabled until process restart. |
 
 ### Gemma 4 Compatibility Translation
@@ -156,12 +156,12 @@ All agent actions are consolidated into **6 cohesive capability packs** under `s
 
 | Pack Name | Source File | Supported Actions | External Dependencies |
 | :--- | :--- | :--- | :--- |
-| **`memory`** | `memory.pack.ts` | `remember`, `recall`, `forget`, `list_facts`, `guild_remember`, `guild_recall` | Memory v2.1 (`MemoryService`, `GuildMemoryService`) |
-| **`time_schedule`** | `time-schedule.pack.ts` | `get_current_time`, `convert_timezone`, `create_reminder`, `list_reminders`, `cancel_reminder` | `ReminderRepo`, `UserRepo` |
+| **`memory`** | `memory.pack.ts` | `search`, `save`, `forget`, `social` | Memory v2.1 (`MemoryService`, `GuildMemoryService`) |
+| **`time_schedule`** | `time-schedule.pack.ts` | `now`, `set_tz`, `msg_time`, `elapsed`, `remind`, `list_reminders`, `cancel_reminder`, `birthday` | `ReminderRepo`, `UserRepo` |
 | **`summary`** | `summary.pack.ts` | `summarize_channel`, `summarize_message_link`, `summarize_url` (YouTube & websites) | `SummaryService`, Gemini Files API |
-| **`discord_msg`** | `discord-msg.pack.ts` | `fetch_recent_messages`, `get_message_by_id`, `search_channel_messages`, `react_to_message` | `DiscordActionsAdapter` |
+| **`discord_msg`** | `discord-msg.pack.ts` | `edit`, `delete`, `react`, `ignore` | `DiscordActionsAdapter` |
 | **`discord_info`** | `discord-info.pack.ts` | `get_user_info`, `get_channel_info`, `get_server_info`, `list_channels` | `DiscordActionsAdapter` |
-| **`media_find`** | `media-find.pack.ts` | `search_gif`, `search_sticker`, `fetch_meme` (strict SFW: `pg-13`, `!nsfw && !spoiler`) | `MediaSearchAdapter` (GIPHY, `meme-api.com`) |
+| **`media_find`** | `media-find.pack.ts` | `gif`, `sticker`, `meme` (strict SFW: `pg-13`, `!nsfw && !spoiler`) | `MediaSearchAdapter` (GIPHY, `meme-api.com`) |
 
 ### 5-Gate Tool Security Middleware (`ToolRegistry`)
 
@@ -352,10 +352,10 @@ All environment variables are validated at startup via Zod in `src/config/env.sc
 | `GEMMA_EXTRACT_MODEL` | No | `gemma-4-26b-a4b-it` | Model used for background fact and entity extraction. |
 | `GEMMA_CONSOLIDATE_MODEL` | No | `gemma-4-31b-it` | Model used for memory deduplication and profile card consolidation. |
 | `MONTHLY_BUDGET_USD` | No | `10` | Monthly LLM spend ceiling enforced by `BudgetGuardService`. |
-| `GIPHY_API_KEY` | No | — | Enables `search_gif` and `search_sticker` in the `media_find` pack. |
+| `GIPHY_API_KEY` | No | — | Enables `gif` and `sticker` in the `media_find` pack. |
 | `GEMINI_WEBHOOK_SECRET` | No | — | HMAC verification secret for `/webhooks/gemini` async batch callbacks. |
 | `ENABLE_GOOGLE_SEARCH` | No | `false` | Enables Google Search grounding tool on supported models. |
-| `ENABLE_FILE_SEARCH` | No | `false` | Enables Gemini File Search store integration. |
+| `ENABLE_FILE_SEARCH` | No | `false` | Enables Owner-Server knowledge search (free MongoDB `knowledge_chunks` vector/lexical search by default; optional paid Gemini File Search if `FILE_SEARCH_STORE_NAME` starts with `fileSearchStores/`). |
 | `FILE_SEARCH_STORE_NAME` | No | — | Resource name of the Gemini File Search store (when `ENABLE_FILE_SEARCH=true`). |
 | `LOG_LEVEL` | No | `info` | Pino log verbosity (`fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent`). |
 
