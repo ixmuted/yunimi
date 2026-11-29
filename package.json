@@ -7,7 +7,7 @@
     "node": ">=24.17.0"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "start": "node --max-old-space-size=300 --expose-gc dist/main.js",
     "dev": "tsx watch src/main.ts",
     "typecheck": "tsc --noEmit",
