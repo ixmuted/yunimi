@@ -1,5 +1,8 @@
-import { ActivityType, Events, type Client } from 'discord.js';
+import { REST } from '@discordjs/rest';
+import { ActivityType, Events, Routes, type Client } from 'discord.js';
 import { logger } from '../../../shared/logger.js';
+import { askCommandDefinition } from '../commands/ask/definition.js';
+import { settingsCommandDefinition } from '../commands/settings/definition.js';
 
 const YUNIMI_ACTIVITIES: ReadonlyArray<{
   readonly name: string;
@@ -34,7 +37,7 @@ const YUNIMI_ACTIVITIES: ReadonlyArray<{
 
 const ACTIVITY_ROTATE_MS = 10 * 60_000;
 
-export function registerReadyEvent(client: Client): void {
+export function registerReadyEvent(client: Client, discordToken?: string): void {
   client.once(Events.ClientReady, (readyClient) => {
     logger.info(
       {
@@ -44,6 +47,23 @@ export function registerReadyEvent(client: Client): void {
       },
       'Yunimi Discord gateway ready',
     );
+
+    // Auto-sync global slash commands on startup (no manual build-command step needed)
+    if (discordToken) {
+      void (async () => {
+        try {
+          const rest = new REST({ version: '10' }).setToken(discordToken);
+          const body = [
+            askCommandDefinition.toJSON(),
+            settingsCommandDefinition.toJSON(),
+          ];
+          await rest.put(Routes.applicationCommands(readyClient.user.id), { body });
+          logger.info({ count: body.length }, 'Auto-synced global slash commands (/ask, /settings)');
+        } catch (err) {
+          logger.error({ err }, 'Failed to auto-sync slash commands on startup');
+        }
+      })();
+    }
 
     let idx = Math.floor(Math.random() * YUNIMI_ACTIVITIES.length);
     const applyActivity = () => {

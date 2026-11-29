@@ -10,6 +10,7 @@ import { getGeminiKeyPool } from './adapters/gemini/gemini.client.js';
 import { GeminiInteractionsAdapter } from './adapters/gemini/interactions.adapter.js';
 import { GeminiMemoryExtractorAdapter } from './adapters/gemini/memory-extractor.adapter.js';
 import { MediaSearchAdapter } from './adapters/http/media-search.adapter.js';
+import { ensureMongoIndexes } from './adapters/mongo/index-manager.js';
 import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { MongoConversationRepository } from './adapters/mongo/repositories/conversation.repo.js';
 import { MongoEpisodicRepository } from './adapters/mongo/repositories/episodic.repo.js';
@@ -60,6 +61,7 @@ import { logger } from './shared/logger.js';
 import { createDiscordClient } from './transport/discord/client.factory.js';
 import { registerInteractionCreateEvent } from './transport/discord/events/interactionCreate.event.js';
 import { registerMessageCreateEvent } from './transport/discord/events/messageCreate.event.js';
+import { registerGuildCreateEvent } from './transport/discord/events/guildCreate.event.js';
 import { registerReadyEvent } from './transport/discord/events/ready.event.js';
 import { GuildCapabilityGate } from './transport/discord/ingestion/guild-capability.gate.js';
 import { DiscordMessageNormalizer } from './transport/discord/ingestion/message-normalizer.js';
@@ -94,6 +96,12 @@ async function bootstrap(): Promise<void> {
   // 1. Boot Singletons (Mongo + 3-Tier Multi-Key Gemini Pool + Discord Client)
   const mongo = new MongoConnection(env.MONGO_URI, env.MONGO_DB_NAME);
   await mongo.connect();
+  const db = mongo.getDb();
+  if (db) {
+    await ensureMongoIndexes(db).catch((err) => {
+      logger.warn({ err }, 'Startup MongoDB index sync had a non-fatal error');
+    });
+  }
 
   const geminiKeyPool = getGeminiKeyPool(env);
   const primaryGeminiClient = geminiKeyPool.getPrimaryClient();
@@ -226,7 +234,8 @@ async function bootstrap(): Promise<void> {
   const capabilityGate = new GuildCapabilityGate(env.OWNER_GUILD_ID);
   const normalizer = new DiscordMessageNormalizer(capabilityGate);
 
-  registerReadyEvent(discordClient);
+  registerReadyEvent(discordClient, env.DISCORD_TOKEN);
+  registerGuildCreateEvent(discordClient);
   registerMessageCreateEvent(discordClient, {
     normalizer,
     settingsService,
