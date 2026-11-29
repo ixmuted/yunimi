@@ -131,10 +131,11 @@ describe('Pipeline, Quota, Watchdog (3-Tier + Lag) & Webhook', () => {
     expect(degraded).toBe(false);
     expect(caches.profileCard.stats().maxBytes).toBe(LIMITS.MEMORY_V2.PROFILE_CARD_CAP_BYTES);
 
-    const payload = '{"event":"interaction.complete"}';
-    const sig = createHmac('sha256', 'secret-key').update(payload).digest('hex');
-    expect(verifyWebhookHmac(payload, `sha256=${sig}`, 'secret-key')).toBe(true);
-    expect(verifyWebhookHmac(payload, 'sha256=deadbeef', 'secret-key')).toBe(false);
+    const ts = String(Math.floor(Date.now() / 1000));
+    const payload = Buffer.from('{"event":"interaction.complete"}');
+    const sig = createHmac('sha256', 'secret-key').update(`${ts}.`).update(payload).digest('hex');
+    expect(verifyWebhookHmac('secret-key', ts, payload, sig)).toBe(true);
+    expect(verifyWebhookHmac('secret-key', ts, payload, 'a'.repeat(64))).toBe(false);
   });
 
   it('enforces 1,000/day UTC quota, Owner-Server gate, chunking, and full orchestrator flow', async () => {
@@ -148,21 +149,21 @@ describe('Pipeline, Quota, Watchdog (3-Tier + Lag) & Webhook', () => {
       getDailyUsage: async (date, scopeType, scopeId): Promise<DailyUsageSnapshot | null> => {
         const count = quotaStore.get(`${date}:${scopeType}:${scopeId}`) ?? 0;
         return count > 0
-          ? { date, scopeType, scopeId, messageCount: count, inputTokens: 0, cachedTokens: 0, outputTokens: 0, thoughtTokens: 0, decisionTokens: 0, estimatedCostUsd: 0 }
+          ? { date, scopeType, scopeId, msgCount: count, inputTokens: 0, cachedTokens: 0, outputTokens: 0, thoughtTokens: 0, decisionTokens: 0, estimatedCostUsd: 0 }
           : null;
       },
       getMonthlySpendUsd: async () => 0,
       bulkIncrementUsage: async (deltas: UsageDelta[]) => {
         for (const d of deltas) {
           const k = `${d.date}:${d.scopeType}:${d.scopeId}`;
-          quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.messageCount);
+          quotaStore.set(k, (quotaStore.get(k) ?? 0) + (d.msgCount ?? 0));
         }
       },
     };
     const flusher: IUsageFlusher = {
       enqueue: (d) => {
         const k = `${d.date}:${d.scopeType}:${d.scopeId}`;
-        quotaStore.set(k, (quotaStore.get(k) ?? 0) + d.messageCount);
+        quotaStore.set(k, (quotaStore.get(k) ?? 0) + (d.msgCount ?? 0));
       },
       flush: async () => undefined,
       start: () => undefined,
