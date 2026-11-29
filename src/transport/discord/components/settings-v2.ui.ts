@@ -411,7 +411,7 @@ export async function renderServerSettingsPage(
 
   const resetText = formatUtcResetCountdown();
   const guildUsed = quota.guildUsed ?? 0;
-  const guildLimit = quota.guildLimit ?? guild.dailyQuotaLimit;
+  const guildLimit = quota.guildLimit ?? guild.dailyQuotaLimit ?? 1000;
 
   return buildPagedContainer(
     [
