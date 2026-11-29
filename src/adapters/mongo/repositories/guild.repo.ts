@@ -14,6 +14,8 @@ interface GuildDoc {
   allowedChannels: string[];
   continuousChannels: string[];
   dailyQuotaLimit?: number;
+  memoryAllowed?: boolean;
+  serverMemoryEnabled?: boolean;
   updatedAt: Date;
 }
 
@@ -27,12 +29,14 @@ export class MongoGuildRepository implements IGuildRepository {
     if (!doc) return null;
     return {
       guildId: doc._id,
-      schemaVersion: doc.schemaVersion ?? 1,
+      schemaVersion: doc.schemaVersion ?? 2,
       serverOverride: Boolean(doc.serverOverride),
       responseFormat: doc.responseFormat ?? 'text',
       allowedChannels: doc.allowedChannels ?? [],
       continuousChannels: doc.continuousChannels ?? [],
       dailyQuotaLimit: doc.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+      memoryAllowed: doc.memoryAllowed ?? true,
+      serverMemoryEnabled: Boolean(doc.serverMemoryEnabled ?? false),
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -42,13 +46,15 @@ export class MongoGuildRepository implements IGuildRepository {
     const existing = await this.getById(guildId);
     const merged: GuildSettings = {
       guildId,
-      schemaVersion: 1,
+      schemaVersion: 2,
       serverOverride: patch.serverOverride ?? existing?.serverOverride ?? false,
       responseFormat: patch.responseFormat ?? existing?.responseFormat ?? 'text',
       allowedChannels: patch.allowedChannels ?? existing?.allowedChannels ?? [],
       continuousChannels: patch.continuousChannels ?? existing?.continuousChannels ?? [],
       dailyQuotaLimit:
         patch.dailyQuotaLimit ?? existing?.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+      memoryAllowed: patch.memoryAllowed ?? existing?.memoryAllowed ?? true,
+      serverMemoryEnabled: patch.serverMemoryEnabled ?? existing?.serverMemoryEnabled ?? false,
       updatedAt: now,
     };
 
@@ -64,6 +70,8 @@ export class MongoGuildRepository implements IGuildRepository {
             allowedChannels: merged.allowedChannels,
             continuousChannels: merged.continuousChannels,
             dailyQuotaLimit: merged.dailyQuotaLimit,
+            memoryAllowed: merged.memoryAllowed,
+            serverMemoryEnabled: merged.serverMemoryEnabled,
             updatedAt: now,
           },
         },

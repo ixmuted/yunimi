@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { LIMITS } from '../../config/limits.config.js';
-import { MODELS } from '../../config/models.config.js';
+import type { ModelId } from '../../config/models.config.js';
 import {
   BudgetExceededError,
   RateLimitError,
@@ -11,7 +12,11 @@ import { truncateText } from '../../shared/text.helpers.js';
 import type { ToolLoopOrchestrator } from '../agent/tool-loop.orchestrator.js';
 import type { MediaRouterService } from '../conversation/media-router.service.js';
 import type { PromptAssembler } from '../conversation/prompt-assembler.js';
+import type { GuildMemoryService } from '../memory/guild-memory.service.js';
+import type { MemoryService } from '../memory/memory.service.js';
+import type { MemorySessionBatcher } from '../memory/session-batcher.js';
 import type { IFileSearchPort } from '../ports/files.port.js';
+import type { MemoryContext } from '../ports/memory.port.js';
 import type {
   ConversationMessage,
   IConversationRepository,
@@ -29,9 +34,11 @@ import type { TriageService } from './triage.service.js';
 
 export interface MessageOrchestratorDeps {
   systemPrompt: string;
+  primaryChatModel?: ModelId;
   ownerGuildId: string;
   enableGoogleSearch: boolean;
   enableFileSearch: boolean;
+  enableMemory?: boolean;
   fileSearchStoreName?: string;
   idempotencyRepo: IIdempotencyRepository;
   conversationRepo: IConversationRepository;
@@ -45,9 +52,16 @@ export interface MessageOrchestratorDeps {
   toolLoop: ToolLoopOrchestrator;
   transport: ITransportPort;
   fileSearch?: IFileSearchPort;
+  memoryService?: MemoryService;
+  guildMemoryService?: GuildMemoryService;
+  sessionBatcher?: MemorySessionBatcher;
 }
 
-export function buildConversationKey(guildId: string | null, channelId: string, userId: string): string {
+export function buildConversationKey(
+  guildId: string | null,
+  channelId: string,
+  userId: string,
+): string {
   return guildId ? `guild:${guildId}:channel:${channelId}` : `dm:${userId}`;
 }
 
@@ -62,11 +76,12 @@ export class MessageOrchestrator {
       return;
     }
 
-    // Merge rapid-fire consecutive messages from the same user into one coherent turn
     const merged: NormalizedMessage = {
       ...primary,
       content: messages.map((m) => m.content).filter(Boolean).join('\n'),
       cleanContent: messages.map((m) => m.cleanContent).filter(Boolean).join('\n'),
+      mentionedUserIds: Array.from(new Set(messages.flatMap((m) => m.mentionedUserIds))),
+      liveRoles: primary.liveRoles,
       media: messages.flatMap((m) => m.media),
       forwards: messages.flatMap((m) => m.forwards),
       detectedUrls: Array.from(new Set(messages.flatMap((m) => m.detectedUrls))),
@@ -76,11 +91,9 @@ export class MessageOrchestrator {
   }
 
   async handleMessage(message: NormalizedMessage): Promise<void> {
-    // 1. Idempotency guard
     const acquired = await this.deps.idempotencyRepo.tryAcquire(message.messageId);
     if (!acquired) return;
 
-    // 2. Settings & channel gate
     const effective = await this.deps.settingsService.resolveEffectiveSettings(
       message.authorId,
       message.guildId,
@@ -94,7 +107,6 @@ export class MessageOrchestrator {
       return;
     }
 
-    // 3. Budget circuit breaker
     try {
       this.deps.budgetGuard.assertWithinBudget();
     } catch (err) {
@@ -110,7 +122,6 @@ export class MessageOrchestrator {
       throw err;
     }
 
-    // 4. Burst rate limiter
     try {
       this.deps.rateLimiter.consume(message.authorId, message.guildId);
     } catch (err) {
@@ -126,7 +137,6 @@ export class MessageOrchestrator {
       throw err;
     }
 
-    // 5. Daily 1,000/day UTC quota
     const quota = await this.deps.quotaService.checkAndConsume(
       message.authorId,
       message.guildId,
@@ -150,7 +160,6 @@ export class MessageOrchestrator {
       return;
     }
 
-    // 6. Start streaming reply handle (with 90s max typing watchdog)
     const streamHandle = await this.deps.transport.startStreamReply(
       message,
       effective.responseFormat,
@@ -158,18 +167,70 @@ export class MessageOrchestrator {
 
     try {
       await this.deps.rateLimiter.withLlmSlot(async () => {
-        // 7. Owner-Server multimodal routing
         const mediaResult = await this.deps.mediaRouter.routeMedia(message);
+        const convKey = buildConversationKey(
+          message.guildId,
+          message.channelId,
+          message.authorId,
+        );
+        const recentMessages = await this.deps.conversationRepo.getRecent(
+          convKey,
+          LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+        );
 
-        // 8. Decision 1 front-door triage (severe safety, prompt injection, thinking level, web/url)
-        const triage = await this.deps.triageService.evaluate({
-          userMessage: message.cleanContent,
-          hasMedia: mediaResult.parts.length > 0,
-          hasUrls: message.detectedUrls.length > 0,
-          hasForwardedContent: message.forwards.length > 0,
-          guildId: message.guildId,
-          isOwnerGuild: message.isOwnerGuild,
-        });
+        const recentSpeakerIds = Array.from(
+          new Set(
+            [...recentMessages]
+              .reverse()
+              .map((m) => m.authorId)
+              .filter((id): id is string => Boolean(id && id !== message.authorId)),
+          ),
+        ).slice(0, 4);
+
+        const memoryEnabledGlobal = this.deps.enableMemory !== false;
+        const userMemoryOn = memoryEnabledGlobal && effective.memoryEnabled;
+        const serverMemoryOn = memoryEnabledGlobal && effective.serverMemoryEnabled;
+
+        const memoryCtx: MemoryContext = message.guildId
+          ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
+          : { kind: 'dm', userId: message.authorId };
+
+        const [triage, userMemory, guildMemory, fileSearchChunks] = await Promise.all([
+          this.deps.triageService.evaluate({
+            userMessage: message.cleanContent,
+            hasMedia: mediaResult.parts.length > 0,
+            hasUrls: message.detectedUrls.length > 0,
+            hasForwardedContent: message.forwards.length > 0,
+            guildId: message.guildId,
+            isOwnerGuild: message.isOwnerGuild,
+          }),
+          this.deps.memoryService && userMemoryOn
+            ? this.deps.memoryService.prefetch({
+                ctx: memoryCtx,
+                queryText: message.cleanContent,
+                userMemoryEnabled: userMemoryOn,
+              })
+            : Promise.resolve(undefined),
+          this.deps.guildMemoryService && message.guildId
+            ? this.deps.guildMemoryService.prefetch({
+                ctx: memoryCtx,
+                serverMemoryEnabled: serverMemoryOn,
+                mentionedUserIds: message.mentionedUserIds,
+                replyToUserId: message.replyContext?.authorId,
+                recentSpeakerIds,
+                liveRoles: message.liveRoles,
+              })
+            : Promise.resolve(undefined),
+          this.deps.enableFileSearch &&
+          message.isOwnerGuild &&
+          this.deps.fileSearch &&
+          this.deps.fileSearchStoreName &&
+          message.cleanContent.length > 0
+            ? this.deps.fileSearch
+                .search(message.cleanContent, this.deps.fileSearchStoreName, 3)
+                .catch(() => [])
+            : Promise.resolve([]),
+        ]);
 
         if (triage.isSevereViolation) {
           throw new SafetyBlockedError(
@@ -185,40 +246,21 @@ export class MessageOrchestrator {
           );
         }
 
-        // 9. Load latest 10 messages + optional Owner-Server File Search in parallel
-        const convKey = buildConversationKey(
-          message.guildId,
-          message.channelId,
-          message.authorId,
-        );
-
-        const [recentMessages, fileSearchChunks] = await Promise.all([
-          this.deps.conversationRepo.getRecent(convKey, LIMITS.CONTEXT.MAX_RECENT_MESSAGES),
-          this.deps.enableFileSearch &&
-          message.isOwnerGuild &&
-          this.deps.fileSearch &&
-          this.deps.fileSearchStoreName &&
-          message.cleanContent.length > 0
-            ? this.deps.fileSearch
-                .search(message.cleanContent, this.deps.fileSearchStoreName, 3)
-                .catch(() => [])
-            : Promise.resolve([]),
-        ]);
-
-        // 10. Static-first prompt assembly
-        const initialInput = this.deps.promptAssembler.assemble({
+        const assembled = this.deps.promptAssembler.assemble({
+          baseSystemPrompt: this.deps.systemPrompt,
           recentMessages,
           currentMessage: message,
           mediaParts: mediaResult.parts,
           fileSearchChunks,
           userTimezone: effective.timezone,
+          userMemory,
+          guildMemory,
         });
 
-        // 11. Run Hydrogen streaming + tool loop
         const loopResult = await this.deps.toolLoop.run({
-          systemInstruction: this.deps.systemPrompt,
-          initialInput,
-          thinkingLevel: triage.thinkingLevel,
+          model: this.deps.primaryChatModel,
+          systemInstruction: assembled.systemInstruction,
+          initialInput: assembled.turns,
           enableUrlContext: triage.needsUrlContext || message.detectedUrls.length > 0,
           enableGoogleSearch: this.deps.enableGoogleSearch && triage.needsGoogleSearch,
           fileSearchStoreName:
@@ -232,20 +274,37 @@ export class MessageOrchestrator {
             currentMessage: message,
             recentMessages,
           },
+          memoryToolContext:
+            userMemoryOn || serverMemoryOn
+              ? {
+                  memoryCtx,
+                  channelId: message.channelId,
+                  messageId: message.messageId,
+                  userMemoryEnabled: userMemoryOn,
+                  serverMemoryEnabled: serverMemoryOn,
+                }
+              : undefined,
         });
 
         const warningBanner =
           mediaResult.warnings.length > 0
             ? `\n\n-# ${mediaResult.warnings.join(' ')}`
             : '';
-        const finalOutput = `${loopResult.finalText || 'Done.'}${warningBanner}`;
+        const memoryFooter =
+          loopResult.memoryMutated && effective.memoryShowFooter
+            ? 'memory updated'
+            : undefined;
+
+        const finalOutput = `${loopResult.finalText || 'Done.'}${warningBanner}${
+          memoryFooter && effective.responseFormat === 'text' ? `\n\n-# ${memoryFooter}` : ''
+        }`;
 
         await streamHandle.finalize(finalOutput, {
           format: effective.responseFormat,
           citations: loopResult.citations,
+          footerText: memoryFooter,
         });
 
-        // 12. Persist turn to 10-message sliding window ($slice: -10)
         const now = new Date();
         const userRecord: ConversationMessage = {
           role: 'user',
@@ -273,9 +332,36 @@ export class MessageOrchestrator {
           LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
         );
 
-        // 13. Record cost & token telemetry
+        const hasSocialCue =
+          serverMemoryOn &&
+          (message.mentionedUserIds.length > 0 || Boolean(message.replyContext));
+        if (
+          this.deps.sessionBatcher &&
+          (userMemoryOn || serverMemoryOn) &&
+          (triage.memoryWorthy || hasSocialCue) &&
+          message.cleanContent.trim().length > 0
+        ) {
+          this.deps.sessionBatcher.enqueueTurn({
+            _id: randomUUID(),
+            userId: message.authorId,
+            guildId: message.guildId ?? undefined,
+            channelId: message.channelId,
+            messageId: message.messageId,
+            authorDisplayName: message.authorName,
+            authorText: message.cleanContent,
+            assistantText: loopResult.finalText.slice(0, 500),
+            mentionedUserIds: message.mentionedUserIds,
+            replyToUserId: message.replyContext?.authorId,
+            recentSpeakerIds,
+            liveRoles: message.liveRoles,
+            userMemoryEnabled: userMemoryOn,
+            serverMemoryEnabled: serverMemoryOn,
+            createdAt: now,
+          });
+        }
+
         this.deps.budgetGuard.recordUsage({
-          model: MODELS.PRIMARY,
+          model: loopResult.modelUsed,
           userId: message.authorId,
           guildId: message.guildId,
           usage: loopResult.totalUsage,

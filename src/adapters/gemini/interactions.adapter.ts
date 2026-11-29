@@ -1,8 +1,13 @@
 import type { GoogleGenAI } from '@google/genai';
 import {
+  DEFAULT_CHAT_FALLBACK_CHAIN,
+  FORCED_THINKING_LEVEL,
   MAX_OUTPUT_TOKENS,
   MODELS,
-  type ThinkingLevel,
+  isGemmaModel,
+  resolveWireThinkingLevel,
+  type ChatModelId,
+  type ModelId,
 } from '../../config/models.config.js';
 import {
   GEMINI_SAFETY_SETTINGS,
@@ -18,12 +23,11 @@ import type {
   LlmToolCall,
   LlmTurnMessage,
   LlmUsage,
+  ToolDeclaration,
 } from '../../core/ports/llm.port.js';
 import { ExternalServiceError, SafetyBlockedError } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import { extractHttpStatus, GeminiRetryCircuit } from './retry-circuit.js';
-
-const ALLOWED_THINKING_LEVELS = new Set<ThinkingLevel>(['low', 'medium', 'high', 'xhigh']);
 
 interface RawInteractionsClient {
   create(params: Record<string, unknown>): Promise<unknown>;
@@ -38,11 +42,31 @@ interface PendingToolStep {
   emitted: boolean;
 }
 
-function normalizeThinkingLevel(level?: string): ThinkingLevel {
-  if (level && ALLOWED_THINKING_LEVELS.has(level as ThinkingLevel)) {
-    return level as ThinkingLevel;
+const GEMMA_GHOST_THOUGHT_RE = /<\|channel>thought[\s\S]*?<channel\|>/g;
+
+export function stripGemmaGhostThoughts(text: string): string {
+  return text.replace(GEMMA_GHOST_THOUGHT_RE, '');
+}
+
+export function sanitizeToolParameters(
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (k === '$schema' || k === 'additionalProperties') continue;
+    if (k === 'properties' && v && typeof v === 'object' && Object.keys(v).length === 0) {
+      continue;
+    }
+    if (k === 'required' && Array.isArray(v) && v.length === 0) {
+      continue;
+    }
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      clean[k] = sanitizeToolParameters(v as Record<string, unknown>);
+    } else {
+      clean[k] = v;
+    }
   }
-  return 'low';
+  return Object.keys(clean).length > 0 ? clean : { type: 'object' };
 }
 
 function safeParseToolArgs(raw: unknown): Record<string, unknown> {
@@ -75,7 +99,13 @@ function extractUsage(rawUsage: unknown): LlmUsage {
   };
 }
 
-function serializePart(part: LlmMessagePart): Record<string, unknown> {
+function serializePart(
+  part: LlmMessagePart,
+  targetModel: string,
+  stripImagesOnGemma = false,
+): Record<string, unknown> | null {
+  const gemma = isGemmaModel(targetModel);
+
   if (part.type === 'text') {
     return { type: 'text', text: part.text };
   }
@@ -84,7 +114,7 @@ function serializePart(part: LlmMessagePart): Record<string, unknown> {
       type: 'function_result',
       call_id: part.callId,
       name: part.name,
-      result: part.result,
+      result: gemma ? JSON.stringify(part.result) : part.result,
       is_error: Boolean(part.isError),
     };
   }
@@ -105,6 +135,23 @@ function serializePart(part: LlmMessagePart): Record<string, unknown> {
       : m.mimeType.startsWith('audio/')
         ? 'audio'
         : 'document';
+
+  if (gemma) {
+    if (mediaType !== 'image' || stripImagesOnGemma) {
+      return {
+        type: 'text',
+        text: `[Attached ${mediaType}: ${m.fileName ?? m.mimeType} — skipped on Gemma fallback]`,
+      };
+    }
+    const imgPayload: Record<string, unknown> = {
+      type: 'image',
+      mime_type: m.mimeType,
+    };
+    if (m.uri) imgPayload['uri'] = m.uri;
+    if (m.dataBase64) imgPayload['data'] = m.dataBase64;
+    return imgPayload;
+  }
+
   const mediaPayload: Record<string, unknown> = {
     type: mediaType,
     mime_type: m.mimeType,
@@ -141,14 +188,21 @@ function serializePart(part: LlmMessagePart): Record<string, unknown> {
   return mediaPayload;
 }
 
-function serializeInput(turns: LlmTurnMessage[]): unknown {
-  // Single tool-result continuation turn can pass function_result items directly
+function serializeInput(
+  turns: LlmTurnMessage[],
+  targetModel: string,
+  stripImagesOnGemma = false,
+): unknown {
   if (turns.length === 1 && turns[0]!.role === 'tool') {
-    return turns[0]!.parts.map(serializePart);
+    return turns[0]!.parts
+      .map((p) => serializePart(p, targetModel, stripImagesOnGemma))
+      .filter(Boolean);
   }
   return turns.map((turn) => ({
     role: turn.role,
-    content: turn.parts.map(serializePart),
+    content: turn.parts
+      .map((p) => serializePart(p, targetModel, stripImagesOnGemma))
+      .filter(Boolean),
   }));
 }
 
@@ -228,244 +282,384 @@ function classifyGeminiError(error: unknown): Error {
   );
 }
 
-export class GeminiInteractionsAdapter implements ILlmPort {
-  private readonly interactions: RawInteractionsClient;
-  private readonly circuit: GeminiRetryCircuit;
-
-  constructor(client: GoogleGenAI, circuit?: GeminiRetryCircuit) {
-    this.interactions = (client as unknown as { interactions: RawInteractionsClient }).interactions;
-    this.circuit = circuit ?? new GeminiRetryCircuit({ name: 'gemini-interactions' });
+export function shouldFallbackToNextModel(error: unknown): boolean {
+  if (error instanceof SafetyBlockedError) return false;
+  const status = extractHttpStatus(error);
+  if (status === 401 || status === 402 || status === 403 || status === 499) {
+    return false;
   }
+  if (status === 429 || status === 404 || status === 500 || status === 503 || status === 504) {
+    return true;
+  }
+  if (error instanceof ExternalServiceError) {
+    const details = error.details ?? {};
+    if (details['aborted']) return false;
+    const detailStatus = typeof details['status'] === 'number' ? details['status'] : undefined;
+    if (detailStatus === 401 || detailStatus === 402 || detailStatus === 403) return false;
+    return true;
+  }
+  return true;
+}
 
-  private buildPayload(params: LlmCreateParams, stream: boolean): Record<string, unknown> {
-    const toolsList: Record<string, unknown>[] = [];
+export function buildModelAwareInteractionPayload(
+  params: LlmCreateParams,
+  targetModel: ModelId,
+  stream: boolean,
+  opts?: { stateless?: boolean; stripImagesOnGemma?: boolean },
+): Record<string, unknown> {
+  const gemma = isGemmaModel(targetModel);
+  const toolsList: Record<string, unknown>[] = [];
+  const hasCustomTools = Boolean(params.tools && params.tools.length > 0);
 
-    if (params.tools && params.tools.length > 0) {
-      for (const tool of params.tools) {
-        toolsList.push({
-          type: 'function',
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters,
-        });
-      }
-    }
-    if (params.enableUrlContext) {
-      toolsList.push({ type: 'url_context' });
-    }
-    if (params.enableGoogleSearch) {
-      toolsList.push({ type: 'google_search' });
-    }
-    if (params.fileSearchStoreName) {
+  if (params.tools && params.tools.length > 0) {
+    for (const tool of params.tools as ToolDeclaration[]) {
       toolsList.push({
-        type: 'file_search',
-        file_search_store_names: [params.fileSearchStoreName],
+        type: 'function',
+        name: tool.name,
+        description: tool.description,
+        parameters: sanitizeToolParameters(tool.parameters),
       });
     }
+  }
 
-    // Strict Gemini 4 Hydrogen guardrails:
-    // ONLY thinking_level + max_output_tokens (never thinking_budget, minimal, temperature, top_p, top_k).
-    const payload: Record<string, unknown> = {
-      model: params.model ?? MODELS.PRIMARY,
-      system_instruction: params.systemInstruction,
-      input: serializeInput(params.input),
-      stream,
-      safety_settings: params.safetySettings ?? GEMINI_SAFETY_SETTINGS,
-      generation_config: {
-        thinking_level: normalizeThinkingLevel(params.thinkingLevel),
-        max_output_tokens: params.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
-      },
-    };
+  if (!gemma && params.enableUrlContext) {
+    toolsList.push({ type: 'url_context' });
+  }
+  if (params.enableGoogleSearch && (!gemma || !hasCustomTools)) {
+    toolsList.push({ type: 'google_search' });
+  }
+  if (!gemma && params.fileSearchStoreName) {
+    toolsList.push({
+      type: 'file_search',
+      file_search_store_names: [params.fileSearchStoreName],
+    });
+  }
 
-    if (toolsList.length > 0) {
-      payload['tools'] = toolsList;
-    }
-    if (params.previousInteractionId) {
-      payload['previous_interaction_id'] = params.previousInteractionId;
-    }
-    if (params.background) {
-      payload['background'] = true;
-    }
-    if (params.flex) {
-      payload['service_tier'] = 'flex';
-    }
+  const turns =
+    opts?.stateless && params.statelessFallbackInput
+      ? params.statelessFallbackInput
+      : params.input;
 
-    return payload;
+  const payload: Record<string, unknown> = {
+    model: targetModel,
+    system_instruction: params.systemInstruction,
+    input: serializeInput(turns, targetModel, opts?.stripImagesOnGemma ?? false),
+    stream,
+    safety_settings: params.safetySettings ?? GEMINI_SAFETY_SETTINGS,
+    generation_config: {
+      thinking_level: resolveWireThinkingLevel(targetModel, FORCED_THINKING_LEVEL),
+      max_output_tokens: params.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
+    },
+  };
+
+  if (toolsList.length > 0) {
+    payload['tools'] = toolsList;
+  }
+  if (!opts?.stateless && params.previousInteractionId) {
+    payload['previous_interaction_id'] = params.previousInteractionId;
+  }
+  if (params.background) {
+    payload['background'] = true;
+  }
+  if (params.flex && !gemma) {
+    payload['service_tier'] = 'flex';
+  }
+
+  return payload;
+}
+
+export class GeminiInteractionsAdapter implements ILlmPort {
+  private readonly interactions: RawInteractionsClient;
+  private readonly fallbackChain: readonly ChatModelId[];
+  private readonly circuits = new Map<string, GeminiRetryCircuit>();
+
+  constructor(
+    client: GoogleGenAI,
+    fallbackChain: readonly ChatModelId[] = DEFAULT_CHAT_FALLBACK_CHAIN,
+  ) {
+    this.interactions = (client as unknown as { interactions: RawInteractionsClient }).interactions;
+    this.fallbackChain =
+      fallbackChain.length > 0 ? fallbackChain : DEFAULT_CHAT_FALLBACK_CHAIN;
+  }
+
+  private getCircuit(model: string): GeminiRetryCircuit {
+    let c = this.circuits.get(model);
+    if (!c) {
+      c = new GeminiRetryCircuit({ name: `interactions:${model}`, maxRetries: 2 });
+      this.circuits.set(model, c);
+    }
+    return c;
+  }
+
+  private resolveModelOrder(requested?: ModelId): ModelId[] {
+    const first = requested ?? this.fallbackChain[0] ?? MODELS.PRIMARY;
+    const order: ModelId[] = [first];
+    for (const fb of this.fallbackChain) {
+      if (!order.includes(fb)) order.push(fb);
+    }
+    return order;
   }
 
   async createInteraction(params: LlmCreateParams): Promise<LlmInteractionResult> {
-    const payload = this.buildPayload(params, false);
-    try {
-      const raw = (await this.circuit.execute(
-        () => this.interactions.create(payload),
-        params.signal,
-      )) as Record<string, unknown>;
+    const models = this.resolveModelOrder(params.model);
+    let lastError: unknown;
 
-      const interactionId = String(raw['id'] ?? '');
-      const steps = Array.isArray(raw['steps']) ? raw['steps'] : [];
-      const toolCalls: LlmToolCall[] = [];
-      const citations: LlmCitation[] = [];
-      const seenUrls = new Set<string>();
-      let text = '';
+    for (let i = 0; i < models.length; i++) {
+      const targetModel = models[i]!;
+      const isFallbackAttempt = i > 0;
+      const circuit = this.getCircuit(targetModel);
+      const payload = buildModelAwareInteractionPayload(params, targetModel, false, {
+        stateless: isFallbackAttempt && Boolean(params.previousInteractionId),
+      });
 
-      extractCitations(raw, seenUrls, citations);
+      try {
+        const raw = (await circuit.execute(
+          () => this.interactions.create(payload),
+          params.signal,
+        )) as Record<string, unknown>;
 
-      for (const rawStep of steps) {
-        if (!rawStep || typeof rawStep !== 'object') continue;
-        const step = rawStep as Record<string, unknown>;
-        extractCitations(step, seenUrls, citations);
+        const interactionId = String(raw['id'] ?? '');
+        const steps = Array.isArray(raw['steps']) ? raw['steps'] : [];
+        const toolCalls: LlmToolCall[] = [];
+        const citations: LlmCitation[] = [];
+        const seenUrls = new Set<string>();
+        let text = '';
 
-        if (step['type'] === 'model_output' || step['type'] === 'text') {
-          if (typeof step['text'] === 'string') {
-            text += step['text'];
-          } else if (typeof step['content'] === 'string') {
-            text += step['content'];
-          } else if (Array.isArray(step['content'])) {
-            for (const part of step['content']) {
-              if (!part || typeof part !== 'object') continue;
-              const p = part as Record<string, unknown>;
-              extractCitations(p, seenUrls, citations);
-              if (p['type'] === 'text' && typeof p['text'] === 'string') {
-                text += p['text'];
+        extractCitations(raw, seenUrls, citations);
+
+        for (const rawStep of steps) {
+          if (!rawStep || typeof rawStep !== 'object') continue;
+          const step = rawStep as Record<string, unknown>;
+          extractCitations(step, seenUrls, citations);
+
+          if (step['type'] === 'model_output' || step['type'] === 'text') {
+            if (typeof step['text'] === 'string') text += step['text'];
+            else if (typeof step['content'] === 'string') text += step['content'];
+            else if (Array.isArray(step['content'])) {
+              for (const part of step['content']) {
+                if (!part || typeof part !== 'object') continue;
+                const p = part as Record<string, unknown>;
+                extractCitations(p, seenUrls, citations);
+                if (p['type'] === 'text' && typeof p['text'] === 'string') {
+                  text += p['text'];
+                }
               }
             }
+          } else if (step['type'] === 'function_call') {
+            toolCalls.push({
+              id: String(step['id'] ?? step['call_id'] ?? ''),
+              name: String(step['name'] ?? ''),
+              args: safeParseToolArgs(step['arguments']),
+            });
           }
-        } else if (step['type'] === 'function_call') {
-          toolCalls.push({
-            id: String(step['id'] ?? step['call_id'] ?? ''),
-            name: String(step['name'] ?? ''),
-            args: safeParseToolArgs(step['arguments']),
-          });
         }
+
+        if (isGemmaModel(targetModel)) {
+          text = stripGemmaGhostThoughts(text);
+        }
+
+        const usage = extractUsage(raw['usage']);
+        logger.info(
+          {
+            model: targetModel,
+            fallbackUsed: isFallbackAttempt,
+            interactionId,
+            inputTokens: usage.inputTokens,
+            total_cached_tokens: usage.cachedTokens,
+            outputTokens: usage.outputTokens,
+          },
+          'Gemini/Gemma interaction completed',
+        );
+
+        return { interactionId, modelUsed: targetModel, text, toolCalls, citations, usage };
+      } catch (err) {
+        const classified = classifyGeminiError(err);
+        lastError = classified;
+        if (i < models.length - 1 && shouldFallbackToNextModel(classified)) {
+          logger.warn(
+            { fromModel: targetModel, nextModel: models[i + 1], err: classified.message },
+            'Primary model failed; falling back to next model in chain',
+          );
+          continue;
+        }
+        throw classified;
       }
-
-      const usage = extractUsage(raw['usage']);
-      logger.info(
-        {
-          model: MODELS.PRIMARY,
-          interactionId,
-          inputTokens: usage.inputTokens,
-          total_cached_tokens: usage.cachedTokens,
-          thoughtTokens: usage.thoughtTokens,
-          outputTokens: usage.outputTokens,
-        },
-        'Gemini interaction completed',
-      );
-
-      return { interactionId, text, toolCalls, citations, usage };
-    } catch (error) {
-      throw classifyGeminiError(error);
     }
+
+    throw lastError ?? new ExternalServiceError('All chat models in fallback chain failed.');
   }
 
   async *streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent> {
-    const payload = this.buildPayload(params, true);
+    const models = this.resolveModelOrder(params.model);
+    let lastError: unknown;
 
-    let stream: AsyncIterable<unknown>;
-    try {
-      stream = (await this.circuit.execute(
-        () => this.interactions.create(payload),
-        params.signal,
-      )) as AsyncIterable<unknown>;
-    } catch (error) {
-      throw classifyGeminiError(error);
-    }
+    for (let i = 0; i < models.length; i++) {
+      const targetModel = models[i]!;
+      const isFallbackAttempt = i > 0;
+      const circuit = this.getCircuit(targetModel);
+      const payload = buildModelAwareInteractionPayload(params, targetModel, true, {
+        stateless: isFallbackAttempt && Boolean(params.previousInteractionId),
+      });
 
-    let interactionId = '';
-    let fullText = '';
-    let finalUsage: LlmUsage = {
-      inputTokens: 0,
-      cachedTokens: 0,
-      thoughtTokens: 0,
-      outputTokens: 0,
-    };
-    const pendingSteps = new Map<number, PendingToolStep>();
-    const finalizedToolCalls: LlmToolCall[] = [];
-    const emittedToolIds = new Set<string>();
-    const citations: LlmCitation[] = [];
-    const seenUrls = new Set<string>();
-
-    try {
-      for await (const rawEvent of stream) {
-        if (params.signal?.aborted) break;
-        if (!rawEvent || typeof rawEvent !== 'object') continue;
-
-        const ev = rawEvent as Record<string, unknown>;
-        const evType = String(ev['event_type'] ?? ev['type'] ?? '');
-        const stepIdx = typeof ev['index'] === 'number' ? ev['index'] : 0;
-
-        if (evType === 'error') {
-          throw classifyGeminiError(ev['error'] ?? ev);
-        }
-
-        if (evType === 'interaction.created' || evType === 'interaction.start') {
-          const inter = ev['interaction'] as Record<string, unknown> | undefined;
-          if (inter && typeof inter['id'] === 'string') {
-            interactionId = inter['id'];
-          }
+      let stream: AsyncIterable<unknown>;
+      try {
+        stream = (await circuit.execute(
+          () => this.interactions.create(payload),
+          params.signal,
+        )) as AsyncIterable<unknown>;
+      } catch (err) {
+        const classified = classifyGeminiError(err);
+        lastError = classified;
+        if (i < models.length - 1 && shouldFallbackToNextModel(classified)) {
+          logger.warn(
+            { fromModel: targetModel, nextModel: models[i + 1], err: classified.message },
+            'Stream open failed; falling back to next model in chain',
+          );
           continue;
         }
+        throw classified;
+      }
 
-        if (evType === 'step.start' || evType === 'content.start') {
-          const step = (ev['step'] ?? ev['content']) as Record<string, unknown> | undefined;
-          if (!step) continue;
-          extractCitations(step, seenUrls, citations);
+      let emittedAnyText = false;
+      let interactionId = '';
+      let fullText = '';
+      let finalUsage: LlmUsage = {
+        inputTokens: 0,
+        cachedTokens: 0,
+        thoughtTokens: 0,
+        outputTokens: 0,
+      };
+      const pendingSteps = new Map<number, PendingToolStep>();
+      const finalizedToolCalls: LlmToolCall[] = [];
+      const emittedToolIds = new Set<string>();
+      const citations: LlmCitation[] = [];
+      const seenUrls = new Set<string>();
 
-          if (step['type'] === 'function_call') {
-            pendingSteps.set(stepIdx, {
-              id: String(step['id'] ?? step['call_id'] ?? `call_${stepIdx}`),
-              name: String(step['name'] ?? ''),
-              argsBuffer: typeof step['arguments'] === 'string' ? step['arguments'] : '',
-              parsedArgs:
-                step['arguments'] && typeof step['arguments'] === 'object'
-                  ? (step['arguments'] as Record<string, unknown>)
-                  : undefined,
-              emitted: false,
-            });
+      try {
+        for await (const rawEvent of stream) {
+          if (params.signal?.aborted) break;
+          if (!rawEvent || typeof rawEvent !== 'object') continue;
+
+          const ev = rawEvent as Record<string, unknown>;
+          const evType = String(ev['event_type'] ?? ev['type'] ?? '');
+          const stepIdx = typeof ev['index'] === 'number' ? ev['index'] : 0;
+
+          if (evType === 'error') {
+            throw classifyGeminiError(ev['error'] ?? ev);
           }
-          continue;
-        }
 
-        if (evType === 'step.delta' || evType === 'content.delta') {
-          const delta = ev['delta'] as Record<string, unknown> | undefined;
-          if (!delta) continue;
-          extractCitations(delta, seenUrls, citations);
+          if (evType === 'interaction.created' || evType === 'interaction.start') {
+            const inter = ev['interaction'] as Record<string, unknown> | undefined;
+            if (inter && typeof inter['id'] === 'string') interactionId = inter['id'];
+            continue;
+          }
 
-          if (delta['type'] === 'text' && typeof delta['text'] === 'string') {
-            fullText += delta['text'];
-            yield { type: 'text_delta', text: delta['text'] };
-          } else if (delta['type'] === 'thought' && typeof delta['thought'] === 'string') {
-            yield { type: 'thought_delta', text: delta['thought'] };
-          } else if (delta['type'] === 'function_call') {
-            let entry = pendingSteps.get(stepIdx);
-            if (!entry) {
-              entry = {
-                id: String(delta['id'] ?? delta['call_id'] ?? `call_${stepIdx}`),
-                name: String(delta['name'] ?? ''),
-                argsBuffer: '',
+          if (evType === 'step.start' || evType === 'content.start') {
+            const step = (ev['step'] ?? ev['content']) as Record<string, unknown> | undefined;
+            if (!step) continue;
+            extractCitations(step, seenUrls, citations);
+
+            if (step['type'] === 'function_call') {
+              pendingSteps.set(stepIdx, {
+                id: String(step['id'] ?? step['call_id'] ?? `call_${stepIdx}`),
+                name: String(step['name'] ?? ''),
+                argsBuffer: typeof step['arguments'] === 'string' ? step['arguments'] : '',
+                parsedArgs:
+                  step['arguments'] && typeof step['arguments'] === 'object'
+                    ? (step['arguments'] as Record<string, unknown>)
+                    : undefined,
                 emitted: false,
+              });
+            }
+            continue;
+          }
+
+          if (evType === 'step.delta' || evType === 'content.delta') {
+            const delta = ev['delta'] as Record<string, unknown> | undefined;
+            if (!delta) continue;
+            extractCitations(delta, seenUrls, citations);
+
+            if (delta['type'] === 'text' && typeof delta['text'] === 'string') {
+              const cleanedDelta = isGemmaModel(targetModel)
+                ? stripGemmaGhostThoughts(delta['text'])
+                : delta['text'];
+              if (cleanedDelta) {
+                emittedAnyText = true;
+                fullText += cleanedDelta;
+                yield { type: 'text_delta', text: cleanedDelta };
+              }
+            } else if (delta['type'] === 'thought' && typeof delta['thought'] === 'string') {
+              yield { type: 'thought_delta', text: delta['thought'] };
+            } else if (delta['type'] === 'function_call') {
+              let entry = pendingSteps.get(stepIdx);
+              if (!entry) {
+                entry = {
+                  id: String(delta['id'] ?? delta['call_id'] ?? `call_${stepIdx}`),
+                  name: String(delta['name'] ?? ''),
+                  argsBuffer: '',
+                  emitted: false,
+                };
+                pendingSteps.set(stepIdx, entry);
+              }
+              if (typeof delta['name'] === 'string' && delta['name']) entry.name = delta['name'];
+              if (typeof delta['arguments_delta'] === 'string') {
+                entry.argsBuffer += delta['arguments_delta'];
+              } else if (typeof delta['arguments'] === 'string') {
+                entry.argsBuffer += delta['arguments'];
+              } else if (delta['arguments'] && typeof delta['arguments'] === 'object') {
+                entry.parsedArgs = delta['arguments'] as Record<string, unknown>;
+              }
+            }
+            continue;
+          }
+
+          if (evType === 'step.stop' || evType === 'content.stop') {
+            const entry = pendingSteps.get(stepIdx);
+            if (entry && !entry.emitted && entry.name) {
+              entry.emitted = true;
+              emittedToolIds.add(entry.id);
+              const call: LlmToolCall = {
+                id: entry.id,
+                name: entry.name,
+                args: entry.parsedArgs ?? safeParseToolArgs(entry.argsBuffer),
               };
-              pendingSteps.set(stepIdx, entry);
+              finalizedToolCalls.push(call);
+              yield { type: 'tool_call', call };
             }
-            if (typeof delta['name'] === 'string' && delta['name']) {
-              entry.name = delta['name'];
-            }
-            if (typeof delta['arguments_delta'] === 'string') {
-              entry.argsBuffer += delta['arguments_delta'];
-            } else if (typeof delta['arguments'] === 'string') {
-              entry.argsBuffer += delta['arguments'];
-            } else if (delta['arguments'] && typeof delta['arguments'] === 'object') {
-              entry.parsedArgs = delta['arguments'] as Record<string, unknown>;
+            continue;
+          }
+
+          if (evType === 'interaction.complete' || evType === 'interaction.completed') {
+            const inter = (ev['interaction'] as Record<string, unknown> | undefined) ?? ev;
+            if (typeof inter['id'] === 'string') interactionId = inter['id'];
+            if (inter['usage']) finalUsage = extractUsage(inter['usage']);
+            extractCitations(inter, seenUrls, citations);
+
+            const steps = Array.isArray(inter['steps']) ? inter['steps'] : [];
+            for (const rawStep of steps) {
+              if (!rawStep || typeof rawStep !== 'object') continue;
+              const s = rawStep as Record<string, unknown>;
+              extractCitations(s, seenUrls, citations);
+              if (s['type'] === 'function_call') {
+                const id = String(s['id'] ?? s['call_id'] ?? '');
+                if (id && !emittedToolIds.has(id)) {
+                  emittedToolIds.add(id);
+                  const call: LlmToolCall = {
+                    id,
+                    name: String(s['name'] ?? ''),
+                    args: safeParseToolArgs(s['arguments']),
+                  };
+                  finalizedToolCalls.push(call);
+                  yield { type: 'tool_call', call };
+                }
+              }
             }
           }
-          continue;
         }
 
-        if (evType === 'step.stop' || evType === 'content.stop') {
-          const entry = pendingSteps.get(stepIdx);
-          if (entry && !entry.emitted && entry.name) {
+        for (const entry of pendingSteps.values()) {
+          if (!entry.emitted && entry.name) {
             entry.emitted = true;
-            emittedToolIds.add(entry.id);
             const call: LlmToolCall = {
               id: entry.id,
               name: entry.name,
@@ -474,87 +668,57 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             finalizedToolCalls.push(call);
             yield { type: 'tool_call', call };
           }
+        }
+
+        for (const cit of citations) {
+          yield { type: 'citation', citation: cit };
+        }
+
+        logger.info(
+          {
+            model: targetModel,
+            fallbackUsed: isFallbackAttempt,
+            interactionId,
+            inputTokens: finalUsage.inputTokens,
+            total_cached_tokens: finalUsage.cachedTokens,
+            outputTokens: finalUsage.outputTokens,
+            toolCalls: finalizedToolCalls.length,
+          },
+          'Streamed interaction completed',
+        );
+
+        yield {
+          type: 'completed',
+          result: {
+            interactionId,
+            modelUsed: targetModel,
+            text: isGemmaModel(targetModel) ? stripGemmaGhostThoughts(fullText) : fullText,
+            toolCalls: finalizedToolCalls,
+            citations,
+            usage: finalUsage,
+          },
+        };
+        return;
+      } catch (err) {
+        const classified = classifyGeminiError(err);
+        lastError = classified;
+        if (!emittedAnyText && i < models.length - 1 && shouldFallbackToNextModel(classified)) {
+          logger.warn(
+            { fromModel: targetModel, nextModel: models[i + 1], err: classified.message },
+            'Stream errored before output; falling back to next model in chain',
+          );
           continue;
         }
-
-        if (evType === 'interaction.complete' || evType === 'interaction.completed') {
-          const inter = (ev['interaction'] as Record<string, unknown> | undefined) ?? ev;
-          if (typeof inter['id'] === 'string') interactionId = inter['id'];
-          if (inter['usage']) finalUsage = extractUsage(inter['usage']);
-          extractCitations(inter, seenUrls, citations);
-
-          // Also inspect interaction.steps for any function_call not already emitted
-          const steps = Array.isArray(inter['steps']) ? inter['steps'] : [];
-          for (const rawStep of steps) {
-            if (!rawStep || typeof rawStep !== 'object') continue;
-            const s = rawStep as Record<string, unknown>;
-            extractCitations(s, seenUrls, citations);
-            if (s['type'] === 'function_call') {
-              const id = String(s['id'] ?? s['call_id'] ?? '');
-              if (id && !emittedToolIds.has(id)) {
-                emittedToolIds.add(id);
-                const call: LlmToolCall = {
-                  id,
-                  name: String(s['name'] ?? ''),
-                  args: safeParseToolArgs(s['arguments']),
-                };
-                finalizedToolCalls.push(call);
-                yield { type: 'tool_call', call };
-              }
-            }
-          }
-        }
+        throw classified;
       }
-
-      // Flush any remaining buffered tool steps
-      for (const entry of pendingSteps.values()) {
-        if (!entry.emitted && entry.name) {
-          entry.emitted = true;
-          const call: LlmToolCall = {
-            id: entry.id,
-            name: entry.name,
-            args: entry.parsedArgs ?? safeParseToolArgs(entry.argsBuffer),
-          };
-          finalizedToolCalls.push(call);
-          yield { type: 'tool_call', call };
-        }
-      }
-
-      for (const cit of citations) {
-        yield { type: 'citation', citation: cit };
-      }
-
-      logger.info(
-        {
-          model: MODELS.PRIMARY,
-          interactionId,
-          inputTokens: finalUsage.inputTokens,
-          total_cached_tokens: finalUsage.cachedTokens,
-          thoughtTokens: finalUsage.thoughtTokens,
-          outputTokens: finalUsage.outputTokens,
-          toolCalls: finalizedToolCalls.length,
-        },
-        'Gemini streamed interaction completed',
-      );
-
-      yield {
-        type: 'completed',
-        result: {
-          interactionId,
-          text: fullText,
-          toolCalls: finalizedToolCalls,
-          citations,
-          usage: finalUsage,
-        },
-      };
-    } catch (error) {
-      throw classifyGeminiError(error);
     }
+
+    throw lastError ?? new ExternalServiceError('All chat models in fallback chain failed.');
   }
 
   async deleteInteraction(interactionId: string): Promise<void> {
     try {
-      await this.circuit.execute(() => this.interactions.delete(interactionId));
+      await this.getCircuit(MODELS.PRIMARY).execute(() => this.interactions.delete(interactionId));
     } catch (err) {
       logger.warn({ err, interactionId }, 'Failed to delete Gemini interaction');
     }

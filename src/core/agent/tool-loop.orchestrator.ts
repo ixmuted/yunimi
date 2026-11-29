@@ -1,5 +1,10 @@
 import { LIMITS } from '../../config/limits.config.js';
-import { MAX_OUTPUT_TOKENS, MODELS, type ThinkingLevel } from '../../config/models.config.js';
+import {
+  FORCED_THINKING_LEVEL,
+  MAX_OUTPUT_TOKENS,
+  MODELS,
+  type ModelId,
+} from '../../config/models.config.js';
 import { GEMINI_SAFETY_SETTINGS } from '../../config/safety.config.js';
 import { logger } from '../../shared/logger.js';
 import type {
@@ -13,42 +18,51 @@ import type {
 } from '../ports/llm.port.js';
 import type { StreamReplyHandle } from '../ports/transport.port.js';
 import {
+  MEMORY_TOOL_DECLARATIONS,
+  MEMORY_TOOL_NAMES,
+  type MemoryToolExecutionContext,
+  type MemoryToolsExecutor,
+} from './tools/memory.tools.js';
+import {
   TIME_TOOL_DECLARATIONS,
   type TimeToolExecutionContext,
   type TimeToolsExecutor,
 } from './tools/time.tools.js';
 
 export interface ToolLoopRunParams {
+  model?: ModelId;
   systemInstruction: string;
   initialInput: LlmTurnMessage[];
-  thinkingLevel: ThinkingLevel;
   enableUrlContext: boolean;
   enableGoogleSearch: boolean;
   fileSearchStoreName?: string;
   streamHandle: StreamReplyHandle;
   toolContext: TimeToolExecutionContext;
+  memoryToolContext?: MemoryToolExecutionContext;
   signal?: AbortSignal;
 }
 
 export interface ToolLoopRunResult {
   finalText: string;
+  modelUsed: ModelId;
   citations: LlmCitation[];
   totalUsage: LlmUsage;
   interactionIds: string[];
   toolCallsExecuted: number;
+  memoryMutated: boolean;
 }
 
 export class ToolLoopOrchestrator {
-  private readonly tools: ToolDeclaration[] = [...TIME_TOOL_DECLARATIONS];
-
   constructor(
     private readonly llm: ILlmPort,
     private readonly timeTools: TimeToolsExecutor,
+    private readonly memoryTools?: MemoryToolsExecutor,
   ) {}
 
   async run(params: ToolLoopRunParams): Promise<ToolLoopRunResult> {
     let previousInteractionId: string | undefined;
     let currentInput: LlmTurnMessage[] = params.initialInput;
+    const statelessHistory: LlmTurnMessage[] = [...params.initialInput];
     let accumulatedText = '';
     const citations: LlmCitation[] = [];
     const seenUrls = new Set<string>();
@@ -60,21 +74,46 @@ export class ToolLoopOrchestrator {
       outputTokens: 0,
     };
     let toolCallsExecuted = 0;
+    let memoryMutated = false;
+    let modelUsed: ModelId = params.model ?? MODELS.PRIMARY;
+    let urlContextAllowed = params.enableUrlContext;
+    let searchMemoryExecuted = false;
 
     for (let step = 0; step < LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS; step++) {
-      // IMPORTANT: Inside a tool loop, resend exact same tools, systemInstruction,
-      // safetySettings, and generationConfig (thinkingLevel + maxOutputTokens)
-      // alongside previousInteractionId.
+      const activeTools: ToolDeclaration[] = [...TIME_TOOL_DECLARATIONS];
+      const memCtx = params.memoryToolContext;
+      if (this.memoryTools && memCtx) {
+        for (const decl of MEMORY_TOOL_DECLARATIONS) {
+          if (decl.name === MEMORY_TOOL_NAMES.SEARCH_MEMORY && urlContextAllowed) {
+            continue;
+          }
+          if (
+            decl.name === MEMORY_TOOL_NAMES.GET_SOCIAL_CONTEXT &&
+            !memCtx.serverMemoryEnabled
+          ) {
+            continue;
+          }
+          if (
+            decl.name !== MEMORY_TOOL_NAMES.GET_SOCIAL_CONTEXT &&
+            !memCtx.userMemoryEnabled
+          ) {
+            continue;
+          }
+          activeTools.push(decl);
+        }
+      }
+
       const createParams: LlmCreateParams = {
-        model: MODELS.PRIMARY,
+        model: params.model ?? MODELS.PRIMARY,
         systemInstruction: params.systemInstruction,
         input: currentInput,
+        statelessFallbackInput: statelessHistory,
         previousInteractionId,
-        tools: this.tools,
-        enableUrlContext: params.enableUrlContext,
+        tools: activeTools,
+        enableUrlContext: urlContextAllowed && !searchMemoryExecuted,
         enableGoogleSearch: params.enableGoogleSearch,
         fileSearchStoreName: params.fileSearchStoreName,
-        thinkingLevel: params.thinkingLevel,
+        thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         safetySettings: GEMINI_SAFETY_SETTINGS,
         signal: params.signal,
@@ -98,6 +137,7 @@ export class ToolLoopOrchestrator {
           }
         } else if (event.type === 'completed') {
           stepInteractionId = event.result.interactionId;
+          modelUsed = event.result.modelUsed;
           totalUsage.inputTokens += event.result.usage.inputTokens;
           totalUsage.cachedTokens += event.result.usage.cachedTokens;
           totalUsage.thoughtTokens += event.result.usage.thoughtTokens;
@@ -119,13 +159,8 @@ export class ToolLoopOrchestrator {
         }
       }
 
-      if (stepInteractionId) {
-        interactionIds.push(stepInteractionId);
-      }
-
-      if (stepToolCalls.length === 0) {
-        break;
-      }
+      if (stepInteractionId) interactionIds.push(stepInteractionId);
+      if (stepToolCalls.length === 0) break;
 
       previousInteractionId = stepInteractionId || previousInteractionId;
 
@@ -133,11 +168,33 @@ export class ToolLoopOrchestrator {
         stepToolCalls.map(async (call) => {
           toolCallsExecuted += 1;
           try {
-            const output = await this.timeTools.execute(
-              call.name,
-              call.args,
-              params.toolContext,
-            );
+            let output: Record<string, unknown>;
+            if (this.memoryTools && memCtx && this.memoryTools.isMemoryTool(call.name)) {
+              if (call.name === MEMORY_TOOL_NAMES.SEARCH_MEMORY) {
+                if (urlContextAllowed) {
+                  output = {
+                    ok: false,
+                    error: 'search_memory is disabled on turns with url_context to prevent data exfiltration.',
+                  };
+                } else {
+                  searchMemoryExecuted = true;
+                  urlContextAllowed = false;
+                  output = await this.memoryTools.execute(call.name, call.args, memCtx);
+                }
+              } else {
+                output = await this.memoryTools.execute(call.name, call.args, memCtx);
+                if (
+                  output['ok'] === true &&
+                  (call.name === MEMORY_TOOL_NAMES.SAVE_MEMORY ||
+                    call.name === MEMORY_TOOL_NAMES.FORGET_MEMORY)
+                ) {
+                  memoryMutated = true;
+                }
+              }
+            } else {
+              output = await this.timeTools.execute(call.name, call.args, params.toolContext);
+            }
+
             return {
               type: 'function_result' as const,
               callId: call.id,
@@ -146,7 +203,7 @@ export class ToolLoopOrchestrator {
               isError: output['ok'] === false,
             };
           } catch (err) {
-            logger.warn({ err, tool: call.name }, 'Time tool execution failed');
+            logger.warn({ err, tool: call.name }, 'Tool execution failed');
             return {
               type: 'function_result' as const,
               callId: call.id,
@@ -161,15 +218,28 @@ export class ToolLoopOrchestrator {
         }),
       );
 
-      currentInput = [{ role: 'tool', parts: resultParts }];
+      statelessHistory.push({
+        role: 'model',
+        parts: stepToolCalls.map((c) => ({
+          type: 'function_call' as const,
+          id: c.id,
+          name: c.name,
+          args: c.args,
+        })),
+      });
+      const toolTurn: LlmTurnMessage = { role: 'tool', parts: resultParts };
+      statelessHistory.push(toolTurn);
+      currentInput = [toolTurn];
     }
 
     return {
       finalText: accumulatedText.trim(),
+      modelUsed,
       citations,
       totalUsage,
       interactionIds,
       toolCallsExecuted,
+      memoryMutated,
     };
   }
 }

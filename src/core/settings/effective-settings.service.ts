@@ -21,25 +21,34 @@ export interface EffectiveSettings {
   allowedChannels: string[];
   continuousChannels: string[];
   dailyGuildLimit: number;
+  memoryEnabled: boolean;
+  memoryShowFooter: boolean;
+  serverMemoryEnabled: boolean;
 }
 
 const defaultUserSettings = (userId: string): UserSettings => ({
   userId,
-  schemaVersion: 1,
+  schemaVersion: 2,
   timezone: 'UTC',
   responseFormat: 'text',
   continuousReply: false,
+  memoryEnabled: false,
+  memoryIncludeSensitive: false,
+  memoryShowFooter: true,
+  memoryVersion: 0,
   updatedAt: new Date(0),
 });
 
 const defaultGuildSettings = (guildId: string): GuildSettings => ({
   guildId,
-  schemaVersion: 1,
+  schemaVersion: 2,
   serverOverride: false,
   responseFormat: 'text',
   allowedChannels: [],
   continuousChannels: [],
   dailyQuotaLimit: LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+  memoryAllowed: true,
+  serverMemoryEnabled: false,
   updatedAt: new Date(0),
 });
 
@@ -121,6 +130,7 @@ export class EffectiveSettingsService {
     const serverOverride = guild?.serverOverride ?? false;
     const responseFormat: ResponseFormat =
       serverOverride && guild ? guild.responseFormat : user.responseFormat;
+    const memoryAllowed = guild ? guild.memoryAllowed : true;
 
     return {
       userId,
@@ -132,6 +142,9 @@ export class EffectiveSettingsService {
       allowedChannels: guild?.allowedChannels ?? [],
       continuousChannels: guild?.continuousChannels ?? [],
       dailyGuildLimit: guild?.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+      memoryEnabled: Boolean(user.memoryEnabled && memoryAllowed),
+      memoryShowFooter: Boolean(user.memoryShowFooter),
+      serverMemoryEnabled: Boolean(guild?.serverMemoryEnabled),
     };
   }
 

@@ -11,6 +11,10 @@ interface UserDoc {
   timezone: string;
   responseFormat: 'text' | 'v2_card';
   continuousReply: boolean;
+  memoryEnabled?: boolean;
+  memoryIncludeSensitive?: boolean;
+  memoryShowFooter?: boolean;
+  memoryVersion?: number;
   updatedAt: Date;
 }
 
@@ -24,10 +28,14 @@ export class MongoUserRepository implements IUserRepository {
     if (!doc) return null;
     return {
       userId: doc._id,
-      schemaVersion: doc.schemaVersion ?? 1,
+      schemaVersion: doc.schemaVersion ?? 2,
       timezone: doc.timezone ?? 'UTC',
       responseFormat: doc.responseFormat ?? 'text',
       continuousReply: Boolean(doc.continuousReply),
+      memoryEnabled: Boolean(doc.memoryEnabled ?? false),
+      memoryIncludeSensitive: Boolean(doc.memoryIncludeSensitive ?? false),
+      memoryShowFooter: doc.memoryShowFooter ?? true,
+      memoryVersion: doc.memoryVersion ?? 0,
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -37,10 +45,15 @@ export class MongoUserRepository implements IUserRepository {
     const existing = await this.getById(userId);
     const merged: UserSettings = {
       userId,
-      schemaVersion: 1,
+      schemaVersion: 2,
       timezone: patch.timezone ?? existing?.timezone ?? 'UTC',
       responseFormat: patch.responseFormat ?? existing?.responseFormat ?? 'text',
       continuousReply: patch.continuousReply ?? existing?.continuousReply ?? false,
+      memoryEnabled: patch.memoryEnabled ?? existing?.memoryEnabled ?? false,
+      memoryIncludeSensitive:
+        patch.memoryIncludeSensitive ?? existing?.memoryIncludeSensitive ?? false,
+      memoryShowFooter: patch.memoryShowFooter ?? existing?.memoryShowFooter ?? true,
+      memoryVersion: patch.memoryVersion ?? existing?.memoryVersion ?? 0,
       updatedAt: now,
     };
 
@@ -54,6 +67,10 @@ export class MongoUserRepository implements IUserRepository {
             timezone: merged.timezone,
             responseFormat: merged.responseFormat,
             continuousReply: merged.continuousReply,
+            memoryEnabled: merged.memoryEnabled,
+            memoryIncludeSensitive: merged.memoryIncludeSensitive,
+            memoryShowFooter: merged.memoryShowFooter,
+            memoryVersion: merged.memoryVersion,
             updatedAt: now,
           },
         },

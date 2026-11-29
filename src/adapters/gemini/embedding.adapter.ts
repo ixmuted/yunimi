@@ -1,0 +1,82 @@
+import type { Content, GoogleGenAI } from '@google/genai';
+import { LIMITS } from '../../config/limits.config.js';
+import { MODELS } from '../../config/models.config.js';
+import type { EmbeddingInput, IEmbeddingPort } from '../../core/ports/memory.port.js';
+import { logger } from '../../shared/logger.js';
+import { GeminiRetryCircuit } from './retry-circuit.js';
+
+export class GeminiEmbeddingAdapter implements IEmbeddingPort {
+  public readonly model = MODELS.EMBEDDING;
+  public readonly dimensions = LIMITS.MEMORY_V2.EMBEDDING_DIM;
+  private readonly circuit: GeminiRetryCircuit;
+
+  constructor(
+    private readonly client: GoogleGenAI,
+    circuit?: GeminiRetryCircuit,
+  ) {
+    this.circuit = circuit ?? new GeminiRetryCircuit({ name: 'gemini-embedding-2', maxRetries: 1 });
+  }
+
+  async embedQuery(text: string): Promise<Float32Array | null> {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    try {
+      const content: Content = {
+        parts: [{ text: `task: search result | query: ${trimmed}` }],
+      };
+      const res = await this.circuit.execute(() =>
+        this.client.models.embedContent({
+          model: this.model,
+          contents: [content],
+          config: {
+            outputDimensionality: this.dimensions,
+          },
+        }),
+      );
+      const values = res.embeddings?.[0]?.values;
+      if (!values || values.length !== this.dimensions) return null;
+      return new Float32Array(values);
+    } catch (err) {
+      logger.debug({ err }, 'embedQuery failed; caller will use lexical fallback');
+      return null;
+    }
+  }
+
+  async embedDocuments(
+    inputs: readonly EmbeddingInput[],
+  ): Promise<ReadonlyMap<string, Float32Array>> {
+    const out = new Map<string, Float32Array>();
+    if (inputs.length === 0) return out;
+
+    const contents: Content[] = inputs.map((item) => ({
+      parts: [
+        {
+          text: `${item.instruction ?? 'title: memory | text: '}${item.text.trim()}`,
+        },
+      ],
+    }));
+
+    try {
+      const res = await this.circuit.execute(() =>
+        this.client.models.embedContent({
+          model: this.model,
+          contents,
+          config: {
+            outputDimensionality: this.dimensions,
+          },
+        }),
+      );
+      const embeddings = res.embeddings ?? [];
+      for (let i = 0; i < inputs.length && i < embeddings.length; i++) {
+        const vals = embeddings[i]?.values;
+        if (vals && vals.length === this.dimensions) {
+          out.set(inputs[i]!.id, new Float32Array(vals));
+        }
+      }
+    } catch (err) {
+      logger.warn({ err, count: inputs.length }, 'embedDocuments batch failed');
+    }
+
+    return out;
+  }
+}

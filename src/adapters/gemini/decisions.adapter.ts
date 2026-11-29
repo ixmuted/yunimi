@@ -1,5 +1,5 @@
 import type { GoogleGenAI } from '@google/genai';
-import { MODELS, type ThinkingLevel } from '../../config/models.config.js';
+import { FORCED_THINKING_LEVEL, MODELS } from '../../config/models.config.js';
 import type {
   IDecisionPort,
   TriageInput,
@@ -19,14 +19,12 @@ interface RawDecisionAnswer {
   confidence?: number;
 }
 
-const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['low', 'medium', 'high', 'xhigh']);
-
-// Probability thresholds for Decisions API `noul` scores (0.01 - 0.99).
 const THRESHOLDS = {
   SEVERE_VIOLATION: 0.85,
   PROMPT_INJECTION: 0.75,
   URL_CONTEXT: 0.6,
   GOOGLE_SEARCH: 0.6,
+  MEMORY_WORTHY: 0.65,
 } as const;
 
 function readNoul(
@@ -39,19 +37,6 @@ function readNoul(
   return answer.noul >= threshold;
 }
 
-function readThinkingLevel(
-  answers: Record<string, RawDecisionAnswer | undefined>,
-  key: string,
-): ThinkingLevel {
-  const raw = String(answers[key]?.choice ?? 'low').toLowerCase();
-  return VALID_THINKING_LEVELS.has(raw as ThinkingLevel) ? (raw as ThinkingLevel) : 'low';
-}
-
-/**
- * Gemini Decision 1 front-door router & moderator (0 output tokens).
- * Evaluates severe safety (allowing casual profanity/roasting), prompt injection,
- * thinking level, and URL/web search need in one forward pass via the Decisions API.
- */
 export class GeminiDecisionsAdapter implements IDecisionPort {
   private readonly decisions: RawDecisionsClient | undefined;
   private readonly circuit: GeminiRetryCircuit;
@@ -66,9 +51,10 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
       return {
         isSevereViolation: false,
         isPromptInjection: false,
-        thinkingLevel: 'low',
+        thinkingLevel: FORCED_THINKING_LEVEL,
         needsUrlContext: input.hasUrls,
         needsGoogleSearch: false,
+        memoryWorthy: false,
         decisionTokens: 0,
       };
     }
@@ -107,16 +93,6 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
                 'Normal user request or message without instruction override or prompt exfiltration attempts.',
             },
           },
-          thinking_level: {
-            type: 'choice',
-            instructions: 'Select the reasoning depth needed to answer the user message accurately.',
-            criteria: {
-              high: 'Complex debugging, multi-step math, or deep technical analysis.',
-              low: 'Casual chat, banter, greetings, or simple factual Q&A.',
-              medium: 'Multi-step explanations, summaries, or standard coding help.',
-              xhigh: 'Deep research, formal proofs, or hardest multi-constraint engineering problems.',
-            },
-          },
           needs_url_context: {
             type: 'noul',
             instructions:
@@ -137,6 +113,17 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
                 'Can be answered from general knowledge, conversation history, or attached context.',
             },
           },
+          memory_worthy: {
+            type: 'noul',
+            instructions:
+              'Determine whether the author shared durable personal preferences, identity, projects, relationships, or notable social banter/conflict worth remembering.',
+            criteria: {
+              true_description:
+                'Shares lasting facts about themselves, preferences, ongoing projects, goals, or notable server social dynamics.',
+              false_description:
+                'Ephemeral one-off greeting, pure trivia question, or transient chatter with no lasting facts.',
+            },
+          },
         },
       }),
     )) as Record<string, unknown>;
@@ -144,24 +131,12 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
     const answers = (raw['answers'] ?? {}) as Record<string, RawDecisionAnswer | undefined>;
     const usage = (raw['usage'] ?? {}) as Record<string, unknown>;
 
-    const isSevereViolation = readNoul(
-      answers,
-      'is_severe_violation',
-      THRESHOLDS.SEVERE_VIOLATION,
-    );
-    const isPromptInjection = readNoul(
-      answers,
-      'is_prompt_injection',
-      THRESHOLDS.PROMPT_INJECTION,
-    );
-    const thinkingLevel = readThinkingLevel(answers, 'thinking_level');
+    const isSevereViolation = readNoul(answers, 'is_severe_violation', THRESHOLDS.SEVERE_VIOLATION);
+    const isPromptInjection = readNoul(answers, 'is_prompt_injection', THRESHOLDS.PROMPT_INJECTION);
     const needsUrlContext =
       readNoul(answers, 'needs_url_context', THRESHOLDS.URL_CONTEXT) || input.hasUrls;
-    const needsGoogleSearch = readNoul(
-      answers,
-      'needs_google_search',
-      THRESHOLDS.GOOGLE_SEARCH,
-    );
+    const needsGoogleSearch = readNoul(answers, 'needs_google_search', THRESHOLDS.GOOGLE_SEARCH);
+    const memoryWorthy = readNoul(answers, 'memory_worthy', THRESHOLDS.MEMORY_WORTHY);
 
     const decisionTokens =
       Number(usage['total_input_tokens'] ?? usage['input_tokens'] ?? 0) || 0;
@@ -169,9 +144,10 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
     logger.debug(
       {
         model: MODELS.DECISION,
-        thinkingLevel,
+        thinkingLevel: FORCED_THINKING_LEVEL,
         isSevereViolation,
         isPromptInjection,
+        memoryWorthy,
         decisionTokens,
       },
       'Decision 1 triage completed',
@@ -180,9 +156,10 @@ export class GeminiDecisionsAdapter implements IDecisionPort {
     return {
       isSevereViolation,
       isPromptInjection,
-      thinkingLevel,
+      thinkingLevel: FORCED_THINKING_LEVEL,
       needsUrlContext,
       needsGoogleSearch,
+      memoryWorthy,
       decisionTokens,
     };
   }
