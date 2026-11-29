@@ -92,6 +92,10 @@ export interface ToolExecutionContext {
   readonly recentMessages: readonly ConversationMessage[];
   readonly sideEffects: ToolSideEffectCollector;
   readonly getLastBotMessage: (channelId: string) => LastBotMessageRecord | undefined;
+  /** Capability pack names predicted by Decision 1 to load eagerly; all other visible packs are deferred via tool_search. */
+  readonly routedToolPacks?: ReadonlySet<string>;
+  /** True when Decision 1 failed/degraded so downstream layers fail open safely. */
+  readonly decisionDegraded?: boolean;
   /** True when url_context is active on this turn (blocks memory.search exfiltration). */
   urlContextActive: boolean;
   readonly turnSignal?: AbortSignal;

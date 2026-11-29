@@ -5,6 +5,14 @@ export interface ToolDeclaration {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
+  /**
+   * Gemini API Tool Retrieval (v1beta Interactions API):
+   * Withholds full parameter schema until model retrieves it via server-side `tool_search`.
+   * Automatically stripped on Gemma 4 fallback models.
+   */
+  deferLoading?: boolean;
+  /** Compact summary shown during server-side tool retrieval when deferLoading is true. */
+  shortDescription?: string;
 }
 
 export interface LlmMediaPart {
@@ -81,6 +89,7 @@ export interface LlmCreateParams {
   model?: ModelId;
   systemInstruction: string;
   input: LlmTurnMessage[];
+  /** Full rolling turns used if a cross-model fallback must retry stateless without previousInteractionId. */
   statelessFallbackInput?: LlmTurnMessage[];
   previousInteractionId?: string;
   tools?: ToolDeclaration[];

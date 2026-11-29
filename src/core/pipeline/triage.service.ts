@@ -13,7 +13,7 @@ export class TriageService {
         thinkingLevel: FORCED_THINKING_LEVEL,
       };
     } catch (err) {
-      logger.warn({ err }, 'Decision 1 triage failed; falling back to safe defaults');
+      logger.warn({ err }, 'Decision 1 triage failed; falling back to safe fail-open defaults');
       return {
         isSevereViolation: false,
         isPromptInjection: false,
@@ -21,6 +21,9 @@ export class TriageService {
         needsUrlContext: input.hasUrls,
         needsGoogleSearch: false,
         memoryWorthy: false,
+        needsMemoryPrefetch: true,
+        routedToolPacks: [],
+        decisionDegraded: true,
         decisionTokens: 0,
       };
     }

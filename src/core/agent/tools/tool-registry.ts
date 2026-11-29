@@ -111,9 +111,22 @@ export class ToolRegistry {
     const visibleToolNames = new Set<string>();
     const allowedActionsByTool = new Map<string, ReadonlySet<string>>();
 
+    const useOnDemandRetrieval = ctx.routedToolPacks !== undefined && !ctx.decisionDegraded;
     for (const pack of sortedPacks) {
       if (!pack.isVisible(ctx)) continue;
-      const decl = deepFreeze(pack.buildDeclaration(ctx));
+      const rawDecl = pack.buildDeclaration(ctx);
+      const isRouted = ctx.routedToolPacks?.has(pack.name) ?? false;
+      const shouldDefer = useOnDemandRetrieval && !isRouted;
+      const enriched: ToolDeclaration = shouldDefer
+        ? {
+            ...rawDecl,
+            deferLoading: true,
+            shortDescription: rawDecl.shortDescription ?? rawDecl.description.split('.')[0] + '.',
+          }
+        : useOnDemandRetrieval
+          ? { ...rawDecl, deferLoading: false }
+          : rawDecl;
+      const decl = deepFreeze(enriched);
       declarations.push(decl);
       visibleToolNames.add(pack.name);
 

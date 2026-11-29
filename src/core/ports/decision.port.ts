@@ -17,6 +17,12 @@ export interface TriageResult {
   needsUrlContext: boolean;
   needsGoogleSearch: boolean;
   memoryWorthy: boolean;
+  /** Whether answering this turn benefits from injecting L1/L2 memory recall facts. */
+  needsMemoryPrefetch?: boolean;
+  /** Capability pack names predicted as needed by Gemini Decision 1 (loaded eagerly; others deferred). */
+  routedToolPacks?: readonly string[];
+  /** True if Decision 1 was unavailable/errored so downstream layers fail open safely. */
+  decisionDegraded?: boolean;
   decisionTokens: number;
   reason?: string;
 }

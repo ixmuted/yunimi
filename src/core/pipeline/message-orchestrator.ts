@@ -262,7 +262,10 @@ export class MessageOrchestrator {
           mediaParts: mediaResult.parts,
           fileSearchChunks,
           userTimezone: effective.timezone,
-          userMemory,
+          userMemory:
+            userMemory && triage.needsMemoryPrefetch === false
+              ? { ...userMemory, deltaFacts: [] }
+              : userMemory,
           guildMemory,
         });
 
@@ -300,6 +303,8 @@ export class MessageOrchestrator {
             recentMessages,
             sideEffects,
             getLastBotMessage: (chId) => this.deps.getLastBotMessage?.(chId),
+            routedToolPacks: new Set(triage.routedToolPacks ?? []),
+            decisionDegraded: triage.decisionDegraded,
             urlContextActive: urlContextEnabled,
           },
         });

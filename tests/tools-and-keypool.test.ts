@@ -5,6 +5,8 @@ import {
   GeminiPoolExhaustedError,
   classifyPoolError,
 } from '../src/adapters/gemini/key-pool.js';
+import { GeminiDecisionsAdapter } from '../src/adapters/gemini/decisions.adapter.js';
+import { buildModelAwareInteractionPayload } from '../src/adapters/gemini/interactions.adapter.js';
 import { MediaSearchAdapter } from '../src/adapters/http/media-search.adapter.js';
 import { parseGeminiApiKeys } from '../src/config/env.schema.js';
 import { DiscordInfoCapabilityPack } from '../src/core/agent/tools/packs/discord-info.pack.js';
@@ -400,5 +402,94 @@ describe('Action-Multiplexed Capability Packs & ToolRegistry Middleware', () => 
     expect(tickRes.remindersSent).toBe(1);
     expect(stored[0]!.status).toBe('sent');
     expect(sendMock).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Hybrid Decision 1 Tool/Memory Routing + Gemini API Tool Retrieval', () => {
+  it('routes tools and memory prefetch via Decision 1 noul probabilities in one pass', async () => {
+    const mockClient = {
+      decisions: {
+        create: vi.fn().mockResolvedValue({
+          answers: {
+            is_severe_violation: { type: 'noul', noul: 0.01 },
+            is_prompt_injection: { type: 'noul', noul: 0.02 },
+            needs_url_context: { type: 'noul', noul: 0.05 },
+            needs_google_search: { type: 'noul', noul: 0.1 },
+            memory_worthy: { type: 'noul', noul: 0.8 },
+            needs_memory_prefetch: { type: 'noul', noul: 0.72 },
+            needs_memory_tool: { type: 'noul', noul: 0.88 },
+            needs_time_tool: { type: 'noul', noul: 0.91 },
+            needs_discord_mod_tool: { type: 'noul', noul: 0.04 },
+            needs_discord_msg_tool: { type: 'noul', noul: 0.03 },
+            needs_discord_info_tool: { type: 'noul', noul: 0.02 },
+            needs_media_tool: { type: 'noul', noul: 0.05 },
+          },
+          usage: { total_input_tokens: 180 },
+        }),
+      },
+    } as unknown as GoogleGenAI;
+
+    const adapter = new GeminiDecisionsAdapter(mockClient);
+    const res = await adapter.triage({
+      userMessage: 'Remind me in 20m and remember I prefer TypeScript',
+      hasMedia: false,
+      hasUrls: false,
+      hasForwardedContent: false,
+      guildId: 'g-1',
+      isOwnerGuild: true,
+    });
+
+    expect(res.needsMemoryPrefetch).toBe(true);
+    expect(res.routedToolPacks).toEqual(['memory', 'time_schedule']);
+    expect(res.decisionDegraded).toBe(false);
+  });
+
+  it('emits tool_search + defer_loading on gemini-4-hydrogen and strips them on Gemma 4 fallback', () => {
+    const registry = new ToolRegistry()
+      .register(new TimeScheduleCapabilityPack({} as EffectiveSettingsService))
+      .register(new MediaFindCapabilityPack(new MediaSearchAdapter(undefined)));
+
+    const ctx = makeCtx({
+      routedToolPacks: new Set(['time_schedule']),
+      decisionDegraded: false,
+    });
+    const session = registry.createTurnSession(ctx);
+
+    const timeDecl = session.declarations.find((d) => d.name === 'time_schedule')!;
+    const mediaDecl = session.declarations.find((d) => d.name === 'media_find')!;
+    expect(timeDecl.deferLoading).toBe(false);
+    expect(mediaDecl.deferLoading).toBe(true);
+    expect(mediaDecl.shortDescription).toBeTruthy();
+
+    // Gemini 4 Hydrogen payload includes { type: 'tool_search' } + defer_loading: true on unrouted packs
+    const hydrogenPayload = buildModelAwareInteractionPayload(
+      {
+        systemInstruction: 'sys',
+        input: [{ role: 'user', parts: [{ type: 'text', text: 'remind me' }] }],
+        tools: [...session.declarations],
+        thinkingLevel: 'low',
+      },
+      'gemini-4-hydrogen',
+      true,
+    );
+    const hTools = hydrogenPayload['tools'] as Array<Record<string, unknown>>;
+    expect(hTools[0]).toEqual({ type: 'tool_search' });
+    expect(hTools.find((t) => t['name'] === 'time_schedule')?.['defer_loading']).toBeUndefined();
+    expect(hTools.find((t) => t['name'] === 'media_find')?.['defer_loading']).toBe(true);
+
+    // Gemma 4 fallback strips tool_search/defer_loading and sends ONLY the eagerly routed tool
+    const gemmaPayload = buildModelAwareInteractionPayload(
+      {
+        systemInstruction: 'sys',
+        input: [{ role: 'user', parts: [{ type: 'text', text: 'remind me' }] }],
+        tools: [...session.declarations],
+        thinkingLevel: 'low',
+      },
+      'gemma-4-31b-it',
+      true,
+    );
+    const gTools = gemmaPayload['tools'] as Array<Record<string, unknown>>;
+    expect(gTools.some((t) => t['type'] === 'tool_search')).toBe(false);
+    expect(gTools.map((t) => t['name'])).toEqual(['time_schedule']);
   });
 });

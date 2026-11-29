@@ -332,13 +332,42 @@ export function buildModelAwareInteractionPayload(
   const hasCustomTools = Boolean(params.tools && params.tools.length > 0);
 
   if (params.tools && params.tools.length > 0) {
-    for (const tool of params.tools as ToolDeclaration[]) {
-      toolsList.push({
-        type: 'function',
-        name: tool.name,
-        description: tool.description,
-        parameters: sanitizeToolParameters(tool.parameters),
-      });
+    const allTools = params.tools as ToolDeclaration[];
+    if (gemma) {
+      // Gemma 4 does NOT support server-side tool_search / defer_loading:
+      // Strip tool_search/defer_loading and send only Decision-1 eagerly routed tools when routing is active.
+      const routingActive = allTools.some((t) => t.deferLoading !== undefined);
+      const gemmaTools = routingActive
+        ? allTools.filter((t) => t.deferLoading === false)
+        : allTools;
+      for (const tool of gemmaTools) {
+        toolsList.push({
+          type: 'function',
+          name: tool.name,
+          description: tool.description,
+          parameters: sanitizeToolParameters(tool.parameters),
+        });
+      }
+    } else {
+      const hasDeferred = allTools.some((t) => t.deferLoading === true);
+      if (hasDeferred) {
+        toolsList.push({ type: 'tool_search' });
+      }
+      for (const tool of allTools) {
+        const fnDecl: Record<string, unknown> = {
+          type: 'function',
+          name: tool.name,
+          description: tool.description,
+          parameters: sanitizeToolParameters(tool.parameters),
+        };
+        if (tool.deferLoading === true) {
+          fnDecl['defer_loading'] = true;
+          if (tool.shortDescription) {
+            fnDecl['short_description'] = tool.shortDescription;
+          }
+        }
+        toolsList.push(fnDecl);
+      }
     }
   }
 
