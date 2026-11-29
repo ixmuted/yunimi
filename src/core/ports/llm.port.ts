@@ -1,0 +1,109 @@
+import type { ModelId, ThinkingLevel } from '../../config/models.config.js';
+import type { SafetySetting } from '../../config/safety.config.js';
+
+export interface ToolDeclaration {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface LlmMediaPart {
+  kind: 'file_uri' | 'inline_base64' | 'url';
+  mimeType: string;
+  uri?: string;
+  dataBase64?: string;
+  fileName?: string;
+  processingMode?: 'static' | 'agentic';
+  pageOptions?: {
+    startPage: number;
+    endPage: number;
+    mode?: 'page_text' | 'page_image';
+    resolution?: 'low' | 'medium' | 'high';
+  };
+  spreadsheetOptions?: {
+    sheetNames?: string[];
+    maxRows?: number;
+  };
+}
+
+export type LlmMessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'media'; media: LlmMediaPart }
+  | {
+      type: 'function_call';
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+    }
+  | {
+      type: 'function_result';
+      callId: string;
+      name: string;
+      result: Record<string, unknown>;
+      isError?: boolean;
+    };
+
+export interface LlmTurnMessage {
+  role: 'user' | 'model' | 'tool';
+  parts: LlmMessagePart[];
+}
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface LlmCitation {
+  title?: string;
+  url: string;
+  snippet?: string;
+  source: 'url_context' | 'google_search' | 'file_search';
+}
+
+export interface LlmUsage {
+  inputTokens: number;
+  cachedTokens: number;
+  thoughtTokens: number;
+  outputTokens: number;
+}
+
+export type LlmStreamEvent =
+  | { type: 'text_delta'; text: string }
+  | { type: 'thought_delta'; text: string }
+  | { type: 'tool_call'; call: LlmToolCall }
+  | { type: 'citation'; citation: LlmCitation }
+  | { type: 'completed'; result: LlmInteractionResult }
+  | { type: 'error'; code: string; message: string };
+
+export interface LlmCreateParams {
+  model?: ModelId;
+  systemInstruction: string;
+  input: LlmTurnMessage[];
+  previousInteractionId?: string;
+  tools?: ToolDeclaration[];
+  enableUrlContext?: boolean;
+  enableGoogleSearch?: boolean;
+  fileSearchStoreName?: string;
+  thinkingLevel: ThinkingLevel;
+  maxOutputTokens?: number;
+  safetySettings?: readonly SafetySetting[];
+  background?: boolean;
+  flex?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface LlmInteractionResult {
+  interactionId: string;
+  text: string;
+  toolCalls: LlmToolCall[];
+  citations: LlmCitation[];
+  usage: LlmUsage;
+  finishReason?: string;
+}
+
+export interface ILlmPort {
+  createInteraction(params: LlmCreateParams): Promise<LlmInteractionResult>;
+  streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent>;
+  deleteInteraction(interactionId: string): Promise<void>;
+}

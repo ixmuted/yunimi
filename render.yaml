@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: yunimi
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node --max-old-space-size=320 --expose-gc dist/main.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=320 --expose-gc"
+      - key: LOG_LEVEL
+        value: info
+      - key: MONGO_DB_NAME
+        value: yunimi
+      - key: ENABLE_GOOGLE_SEARCH
+        value: "false"
+      - key: ENABLE_FILE_SEARCH
+        value: "false"
+      - key: MONTHLY_BUDGET_USD
+        value: "10"
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DISCORD_CLIENT_ID
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MONGO_URI
+        sync: false
+      - key: OWNER_GUILD_ID
+        sync: false
+      - key: GEMINI_WEBHOOK_SECRET
+        sync: false
+      - key: FILE_SEARCH_STORE_NAME
+        sync: false

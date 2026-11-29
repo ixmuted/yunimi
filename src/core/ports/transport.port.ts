@@ -1,0 +1,93 @@
+import type { LlmCitation } from './llm.port.js';
+import type { ResponseFormat } from './storage.port.js';
+
+export type NormalizedMediaKind =
+  | 'image'
+  | 'gif'
+  | 'video'
+  | 'audio'
+  | 'voice'
+  | 'document'
+  | 'sticker'
+  | 'emoji';
+
+export interface NormalizedMediaItem {
+  kind: NormalizedMediaKind;
+  url: string;
+  mimeType: string;
+  fileName: string;
+  sizeBytes: number;
+  durationSeconds?: number;
+  isAnimated?: boolean;
+  metadataText?: string;
+}
+
+export interface NormalizedReplyContext {
+  messageId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  timestampIso: string;
+  content: string;
+  embedsText?: string;
+  forwardedText?: string;
+  media: NormalizedMediaItem[];
+}
+
+export interface NormalizedForwardContext {
+  content: string;
+  embedsText?: string;
+  componentsText?: string;
+  timestampIso?: string;
+  media: NormalizedMediaItem[];
+}
+
+export interface NormalizedMessage {
+  messageId: string;
+  channelId: string;
+  guildId: string | null;
+  isDm: boolean;
+  isOwnerGuild: boolean;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  timestampIso: string;
+  content: string;
+  cleanContent: string;
+  mentionsBlock?: string;
+  replyContext?: NormalizedReplyContext;
+  forwards: NormalizedForwardContext[];
+  pollText?: string;
+  v2ComponentsText?: string;
+  media: NormalizedMediaItem[];
+  skippedMediaCount: number;
+  mediaWarnings: string[];
+  detectedUrls: string[];
+  isDirectMention: boolean;
+}
+
+export interface StreamFinalizeOptions {
+  format?: ResponseFormat;
+  citations?: LlmCitation[];
+  footerText?: string;
+}
+
+export interface StreamReplyHandle {
+  update(content: string): Promise<void>;
+  finalize(content: string, options?: StreamFinalizeOptions): Promise<void>;
+  fail(message: string): Promise<void>;
+  stopTyping(): void;
+}
+
+export interface ITransportPort {
+  startStreamReply(
+    message: NormalizedMessage,
+    format: ResponseFormat,
+  ): Promise<StreamReplyHandle>;
+  sendNotice(
+    channelId: string,
+    replyToMessageId: string | undefined,
+    content: string,
+    isError?: boolean,
+  ): Promise<void>;
+}

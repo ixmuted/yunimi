@@ -1,0 +1,128 @@
+import type { Message } from 'discord.js';
+import type { NormalizedMessage } from '../../../core/ports/transport.port.js';
+import { sanitizeUserText } from '../../../shared/text.helpers.js';
+import {
+  extractComponentsText,
+  extractForwards,
+} from './forward-extractor.js';
+import type { GuildCapabilityGate } from './guild-capability.gate.js';
+import { collectOwnerServerMedia } from './media-collector.js';
+import { resolveMentions } from './mention.resolver.js';
+import { resolveReplyChain } from './reply-chain.resolver.js';
+
+const URL_RE = /https?:\/\/[^\s<>()]+/gi;
+
+function serializePoll(message: Message): string | undefined {
+  const poll = message.poll;
+  if (!poll) return undefined;
+  const q = poll.question.text ?? 'Poll';
+  const options = Array.from(poll.answers.values()).map(
+    (a) => `- ${a.text ?? 'Option'} (${a.voteCount} votes)`,
+  );
+  return [`[Poll: ${q}]`, ...options].join('\n');
+}
+
+export class DiscordMessageNormalizer {
+  constructor(private readonly capabilityGate: GuildCapabilityGate) {}
+
+  async normalize(
+    message: Message,
+    botUserId: string | undefined,
+    isDirectMention: boolean,
+  ): Promise<{ normalized: NormalizedMessage; isTextOnlyMediaBlocked: boolean }> {
+    const capability = this.capabilityGate.evaluate(message.guildId);
+    const mentions = resolveMentions(message.content, message, botUserId);
+
+    const [replyChain, forwards] = await Promise.all([
+      resolveReplyChain(message, capability.allowMedia, botUserId),
+      Promise.resolve(extractForwards(message, capability.allowMedia)),
+    ]);
+
+    const pollText = serializePoll(message);
+    const v2Lines = extractComponentsText(message.components as readonly unknown[] | undefined);
+    const v2ComponentsText = v2Lines.length > 0 ? v2Lines.join('\n') : undefined;
+
+    const hasTextFromReplyOrForward = Boolean(
+      replyChain?.content ||
+        replyChain?.embedsText ||
+        forwards.snapshots.some((s) => s.content || s.embedsText || s.componentsText) ||
+        pollText ||
+        v2ComponentsText,
+    );
+
+    const isTextOnlyMediaBlocked =
+      !capability.allowMedia &&
+      this.capabilityGate.isMediaOnlyWithoutText(
+        message,
+        mentions.cleanedText,
+        hasTextFromReplyOrForward,
+      );
+
+    const mediaResult = await collectOwnerServerMedia({
+      message,
+      capability,
+      extraAttachments: [
+        ...(replyChain?.attachments ?? []),
+        ...forwards.attachments,
+      ],
+      extraStickers: [...(replyChain?.stickers ?? []), ...forwards.stickers],
+      extraEmbeds: [...(replyChain?.embeds ?? []), ...forwards.embeds],
+    });
+
+    const allTextForUrls = [
+      mentions.cleanedText,
+      replyChain?.content ?? '',
+      ...forwards.snapshots.map((s) => s.content),
+    ].join(' ');
+    const detectedUrls = Array.from(new Set(allTextForUrls.match(URL_RE) ?? []));
+
+    const authorName =
+      message.member?.displayName ??
+      message.author.displayName ??
+      message.author.username;
+
+    const normalized: NormalizedMessage = {
+      messageId: message.id,
+      channelId: message.channelId,
+      guildId: message.guildId,
+      isDm: !message.guildId,
+      isOwnerGuild: capability.isOwnerGuild,
+      authorId: message.author.id,
+      authorName,
+      authorUsername: message.author.username,
+      timestampIso: message.createdAt.toISOString(),
+      content: sanitizeUserText(message.content),
+      cleanContent: sanitizeUserText(mentions.cleanedText),
+      mentionsBlock: mentions.mentionsReferenceBlock || undefined,
+      replyContext: replyChain
+        ? {
+            messageId: replyChain.messageId,
+            authorId: replyChain.authorId,
+            authorName: replyChain.authorName,
+            authorUsername: replyChain.authorUsername,
+            timestampIso: replyChain.timestampIso,
+            content: replyChain.content,
+            embedsText: replyChain.embedsText,
+            forwardedText: replyChain.forwardedText,
+            media: [],
+          }
+        : undefined,
+      forwards: forwards.snapshots.map((s) => ({
+        content: s.content,
+        embedsText: s.embedsText,
+        componentsText: s.componentsText,
+        timestampIso: s.timestampIso,
+        media: [],
+      })),
+      pollText,
+      v2ComponentsText,
+      media: mediaResult.items,
+      skippedMediaCount: mediaResult.skippedCount,
+      mediaWarnings: mediaResult.warnings,
+      detectedUrls,
+      isDirectMention,
+    };
+
+    return { normalized, isTextOnlyMediaBlocked };
+  }
+}

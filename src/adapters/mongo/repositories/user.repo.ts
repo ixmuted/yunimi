@@ -1,0 +1,66 @@
+import type {
+  IUserRepository,
+  UserSettings,
+  UserSettingsPatch,
+} from '../../../core/ports/storage.port.js';
+import type { MongoConnection } from '../mongo.connection.js';
+
+interface UserDoc {
+  _id: string;
+  schemaVersion: number;
+  timezone: string;
+  responseFormat: 'text' | 'v2_card';
+  continuousReply: boolean;
+  updatedAt: Date;
+}
+
+export class MongoUserRepository implements IUserRepository {
+  constructor(private readonly mongo: MongoConnection) {}
+
+  async getById(userId: string): Promise<UserSettings | null> {
+    const db = this.mongo.getDb();
+    if (!db) return null;
+    const doc = await db.collection<UserDoc>('users').findOne({ _id: userId });
+    if (!doc) return null;
+    return {
+      userId: doc._id,
+      schemaVersion: doc.schemaVersion ?? 1,
+      timezone: doc.timezone ?? 'UTC',
+      responseFormat: doc.responseFormat ?? 'text',
+      continuousReply: Boolean(doc.continuousReply),
+      updatedAt: doc.updatedAt ?? new Date(),
+    };
+  }
+
+  async upsert(userId: string, patch: UserSettingsPatch): Promise<UserSettings> {
+    const now = new Date();
+    const existing = await this.getById(userId);
+    const merged: UserSettings = {
+      userId,
+      schemaVersion: 1,
+      timezone: patch.timezone ?? existing?.timezone ?? 'UTC',
+      responseFormat: patch.responseFormat ?? existing?.responseFormat ?? 'text',
+      continuousReply: patch.continuousReply ?? existing?.continuousReply ?? false,
+      updatedAt: now,
+    };
+
+    const db = this.mongo.getDb();
+    if (db) {
+      await db.collection<UserDoc>('users').updateOne(
+        { _id: userId },
+        {
+          $set: {
+            schemaVersion: merged.schemaVersion,
+            timezone: merged.timezone,
+            responseFormat: merged.responseFormat,
+            continuousReply: merged.continuousReply,
+            updatedAt: now,
+          },
+        },
+        { upsert: true },
+      );
+    }
+
+    return merged;
+  }
+}
