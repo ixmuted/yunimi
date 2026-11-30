@@ -246,6 +246,7 @@ async function bootstrap(): Promise<void> {
   registerInteractionCreateEvent(discordClient, {
     ownerGuildId: env.OWNER_GUILD_ID,
     orchestrator,
+    presenter,
     settingsUiDeps: {
       settingsService,
       quotaService,

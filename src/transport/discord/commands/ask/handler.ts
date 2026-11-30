@@ -1,8 +1,9 @@
 import type { ChatInputCommandInteraction } from 'discord.js';
 import type { MessageOrchestrator } from '../../../../core/pipeline/message-orchestrator.js';
 import type { NormalizedMessage } from '../../../../core/ports/transport.port.js';
-import { safeDefer, safeReply } from '../../../../shared/discord.helpers.js';
+import { safeDefer } from '../../../../shared/discord.helpers.js';
 import { sanitizeUserText } from '../../../../shared/text.helpers.js';
+import type { DiscordStreamPresenter } from '../../presenters/stream-presenter.js';
 
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 
@@ -10,6 +11,7 @@ export async function handleAskCommand(
   interaction: ChatInputCommandInteraction,
   orchestrator: MessageOrchestrator,
   ownerGuildId: string,
+  presenter?: DiscordStreamPresenter,
 ): Promise<void> {
   const prompt = sanitizeUserText(interaction.options.getString('prompt', true));
   await safeDefer(interaction, false);
@@ -41,6 +43,11 @@ export async function handleAskCommand(
     isDirectMention: true,
   };
 
-  await safeReply(interaction, { content: `> ${prompt.slice(0, 200)}` });
-  await orchestrator.handleMessage(normalized);
+  // Stream directly into the deferred slash-command reply (no weird "> prompt" echo message)
+  presenter?.bindInteraction(interaction);
+  try {
+    await orchestrator.handleMessage(normalized);
+  } finally {
+    presenter?.unbindInteraction(interaction.id);
+  }
 }

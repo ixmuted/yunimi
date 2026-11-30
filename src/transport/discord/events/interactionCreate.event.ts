@@ -3,6 +3,7 @@ import type { MessageOrchestrator } from '../../../core/pipeline/message-orchest
 import { logger } from '../../../shared/logger.js';
 import { buildErrorCard, v2EphemeralFlags } from '../../../shared/ui.helpers.js';
 import { handleAskCommand } from '../commands/ask/handler.js';
+import type { DiscordStreamPresenter } from '../presenters/stream-presenter.js';
 import { handleSettingsCommand } from '../commands/settings/handler.js';
 import {
   handleSettingsButton,
@@ -15,6 +16,7 @@ export interface InteractionCreateDeps {
   ownerGuildId: string;
   orchestrator: MessageOrchestrator;
   settingsUiDeps: SettingsUiDeps;
+  presenter?: DiscordStreamPresenter;
 }
 
 export function registerInteractionCreateEvent(
@@ -34,7 +36,7 @@ async function routeInteraction(
     if (interaction.isChatInputCommand()) {
       switch (interaction.commandName) {
         case 'ask':
-          await handleAskCommand(interaction, deps.orchestrator, deps.ownerGuildId);
+          await handleAskCommand(interaction, deps.orchestrator, deps.ownerGuildId, deps.presenter);
           return;
         case 'settings':
           await handleSettingsCommand(interaction, deps.settingsUiDeps);

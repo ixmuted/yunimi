@@ -1,6 +1,7 @@
 import {
   EmbedBuilder,
   MessageFlags,
+  type ChatInputCommandInteraction,
   type Client,
   type Message,
   type SendableChannels,
@@ -84,8 +85,17 @@ export class DiscordStreamPresenter implements ITransportPort {
     LIMITS.TOOLS.LAST_BOT_MSG_MAX_ENTRIES,
     LIMITS.TOOLS.LAST_BOT_MSG_TTL_MS,
   );
+  private readonly boundInteractions = new Map<string, ChatInputCommandInteraction>();
 
   constructor(private readonly client: Client) {}
+
+  bindInteraction(interaction: ChatInputCommandInteraction): void {
+    this.boundInteractions.set(interaction.id, interaction);
+  }
+
+  unbindInteraction(interactionId: string): void {
+    this.boundInteractions.delete(interactionId);
+  }
 
   getLastBotMessage(channelId: string): LastBotMessageRecord | undefined {
     return this.lastBotMessages.get(channelId);
@@ -126,6 +136,25 @@ export class DiscordStreamPresenter implements ITransportPort {
     content: string,
     isError = false,
   ): Promise<void> {
+    const bound = replyToMessageId ? this.boundInteractions.get(replyToMessageId) : undefined;
+    if (bound) {
+      try {
+        if (isError) {
+          await bound.editReply({
+            flags: MessageFlags.IsComponentsV2,
+            components: [buildErrorCard(content)],
+          });
+        } else {
+          await bound.editReply({
+            content: truncateText(content, LIMITS.STREAMING.DISCORD_MAX_MESSAGE_LENGTH),
+          });
+        }
+        return;
+      } catch (err) {
+        logger.warn({ err, channelId }, 'Failed to edit slash-command notice');
+      }
+    }
+
     const channel = await this.getSendableChannel(channelId);
     if (!channel) return;
 
@@ -155,9 +184,10 @@ export class DiscordStreamPresenter implements ITransportPort {
     message: NormalizedMessage,
     initialFormat: ResponseFormat,
   ): Promise<StreamReplyHandle> {
+    const boundInteraction = this.boundInteractions.get(message.messageId);
     const channel = await this.getSendableChannel(message.channelId);
     const typingKey = `${message.channelId}:${message.messageId}`;
-    if (channel) {
+    if (channel && !boundInteraction) {
       this.typingManager.start(typingKey, channel);
     }
 
@@ -166,18 +196,22 @@ export class DiscordStreamPresenter implements ITransportPort {
     let lastRendered = '';
 
     const editOrSendText = async (text: string): Promise<void> => {
-      if (!channel) return;
       const preview = truncateText(text, LIMITS.STREAMING.DISCORD_MAX_MESSAGE_LENGTH);
       if (preview === lastRendered) return;
 
-      if (!sentMessage) {
-        sentMessage = await channel.send({
-          content: preview,
-          reply: { messageReference: message.messageId, failIfNotExists: false },
-          allowedMentions: { repliedUser: false },
-        });
+      if (boundInteraction) {
+        await boundInteraction.editReply({ content: preview });
       } else {
-        await sentMessage.edit({ content: preview });
+        if (!channel) return;
+        if (!sentMessage) {
+          sentMessage = await channel.send({
+            content: preview,
+            reply: { messageReference: message.messageId, failIfNotExists: false },
+            allowedMentions: { repliedUser: false },
+          });
+        } else {
+          await sentMessage.edit({ content: preview });
+        }
       }
       lastRendered = preview;
       lastEditAt = Date.now();
@@ -221,7 +255,7 @@ export class DiscordStreamPresenter implements ITransportPort {
 
     return {
       update: async (content: string) => {
-        if (!channel || !content.trim()) return;
+        if ((!channel && !boundInteraction) || !content.trim()) return;
         const now = Date.now();
         if (now - lastEditAt < LIMITS.STREAMING.EDIT_THROTTLE_MS) return;
         try {
@@ -233,11 +267,13 @@ export class DiscordStreamPresenter implements ITransportPort {
 
       finalize: async (content: string, options?: StreamFinalizeOptions) => {
         this.typingManager.stop(typingKey);
-        if (!channel) return;
+        if (!channel && !boundInteraction) return;
 
         // Clean abort (e.g., ignore_user or delete_bot_message)
         if (options?.sideEffects?.abortReply) {
-          if (sentMessage) {
+          if (boundInteraction) {
+            await boundInteraction.deleteReply().catch(() => undefined);
+          } else if (sentMessage) {
             await sentMessage.delete().catch(() => undefined);
           }
           return;
@@ -249,9 +285,20 @@ export class DiscordStreamPresenter implements ITransportPort {
         try {
           if (format === 'v2_card') {
             const card = buildV2ResponseCard(fullText, options?.footerText);
+            if (boundInteraction) {
+              const v2Sent = await boundInteraction.editReply({
+                content: null,
+                flags: MessageFlags.IsComponentsV2,
+                components: [card],
+              });
+              this.recordBotMessage(message.channelId, v2Sent.id, message.authorId);
+              await flushSideEffects(options?.sideEffects);
+              return;
+            }
             if (sentMessage) {
               await sentMessage.delete().catch(() => undefined);
             }
+            if (!channel) return;
             const v2Sent = await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [card],
@@ -270,24 +317,37 @@ export class DiscordStreamPresenter implements ITransportPort {
           if (chunks.length > 0) {
             const [first, ...rest] = chunks;
             if (first) {
-              if (!sentMessage) {
-                sentMessage = await channel.send({
-                  content: first,
-                  reply: { messageReference: message.messageId, failIfNotExists: false },
-                  allowedMentions: { repliedUser: false },
-                });
-              } else {
-                await sentMessage.edit({ content: first });
+              if (boundInteraction) {
+                const edited = await boundInteraction.editReply({ content: first });
+                this.recordBotMessage(message.channelId, edited.id, message.authorId);
+              } else if (channel) {
+                if (!sentMessage) {
+                  sentMessage = await channel.send({
+                    content: first,
+                    reply: { messageReference: message.messageId, failIfNotExists: false },
+                    allowedMentions: { repliedUser: false },
+                  });
+                } else {
+                  await sentMessage.edit({ content: first });
+                }
+                this.recordBotMessage(message.channelId, sentMessage.id, message.authorId);
               }
-              this.recordBotMessage(message.channelId, sentMessage.id, message.authorId);
             }
 
             for (const extra of rest) {
-              const extraMsg = await channel.send({
-                content: extra,
-                allowedMentions: { parse: [] },
-              });
-              this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
+              if (boundInteraction) {
+                const extraMsg = await boundInteraction.followUp({
+                  content: extra,
+                  allowedMentions: { parse: [] },
+                });
+                this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
+              } else if (channel) {
+                const extraMsg = await channel.send({
+                  content: extra,
+                  allowedMentions: { parse: [] },
+                });
+                this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
+              }
             }
           }
 
@@ -299,11 +359,17 @@ export class DiscordStreamPresenter implements ITransportPort {
 
       fail: async (errMsg: string) => {
         this.typingManager.stop(typingKey);
-        if (!channel) return;
+        if (!channel && !boundInteraction) return;
         try {
-          if (sentMessage) {
+          if (boundInteraction) {
+            await boundInteraction.editReply({
+              content: null,
+              flags: MessageFlags.IsComponentsV2,
+              components: [buildErrorCard(errMsg)],
+            });
+          } else if (sentMessage) {
             await sentMessage.edit({ content: `⚠️ ${errMsg}` });
-          } else {
+          } else if (channel) {
             await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [buildErrorCard(errMsg)],
