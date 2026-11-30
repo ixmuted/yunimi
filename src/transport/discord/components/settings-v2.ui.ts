@@ -538,8 +538,8 @@ export async function renderServerSettingsPage(
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
           mediaQuota
-            ? `**Data & Quota**\nServer: **Unlimited** (250/day per user) • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
-            : `**Data & Quota**\nServer: **Unlimited** (250/day per user) • Resets in ${resetText}`,
+            ? `**Data & Quota**\n250 msgs/day per user • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
+            : `**Data & Quota**\n250 msgs/day per user • Resets in ${resetText}`,
         ),
       )
       .addActionRowComponents(
