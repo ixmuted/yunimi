@@ -16,6 +16,8 @@ interface GuildDoc {
   dailyQuotaLimit?: number;
   memoryAllowed?: boolean;
   serverMemoryEnabled?: boolean;
+  serverChatHistory?: boolean;
+  customPersonality?: string | null;
   updatedAt: Date;
 }
 
@@ -37,6 +39,8 @@ export class MongoGuildRepository implements IGuildRepository {
       dailyQuotaLimit: doc.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
       memoryAllowed: doc.memoryAllowed ?? true,
       serverMemoryEnabled: Boolean(doc.serverMemoryEnabled ?? false),
+      serverChatHistory: Boolean(doc.serverChatHistory ?? false),
+      customPersonality: doc.customPersonality ?? null,
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -55,6 +59,11 @@ export class MongoGuildRepository implements IGuildRepository {
         patch.dailyQuotaLimit ?? existing?.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
       memoryAllowed: patch.memoryAllowed ?? existing?.memoryAllowed ?? true,
       serverMemoryEnabled: patch.serverMemoryEnabled ?? existing?.serverMemoryEnabled ?? false,
+      serverChatHistory: patch.serverChatHistory ?? existing?.serverChatHistory ?? false,
+      customPersonality:
+        patch.customPersonality !== undefined
+          ? (patch.customPersonality ? patch.customPersonality.trim().slice(0, 500) : null)
+          : (existing?.customPersonality ?? null),
       updatedAt: now,
     };
 
@@ -72,6 +81,8 @@ export class MongoGuildRepository implements IGuildRepository {
             dailyQuotaLimit: merged.dailyQuotaLimit,
             memoryAllowed: merged.memoryAllowed,
             serverMemoryEnabled: merged.serverMemoryEnabled,
+            serverChatHistory: Boolean(merged.serverChatHistory),
+            customPersonality: merged.customPersonality ?? null,
             updatedAt: now,
           },
         },

@@ -1,11 +1,13 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChannelSelectMenuBuilder,
   ChannelType,
   ContainerBuilder,
   ModalBuilder,
+  PermissionFlagsBits,
   SectionBuilder,
   SeparatorBuilder,
   SeparatorSpacingSize,
@@ -18,14 +20,20 @@ import {
   type MessageActionRowComponentBuilder,
   type ModalSubmitInteraction,
 } from 'discord.js';
+import { LIMITS } from '../../../config/limits.config.js';
 import type { GuildMemoryService } from '../../../core/memory/guild-memory.service.js';
 import type { MemoryService } from '../../../core/memory/memory.service.js';
+import { buildConversationKey } from '../../../core/pipeline/message-orchestrator.js';
 import type { MemoryContext } from '../../../core/ports/memory.port.js';
-import type { IConversationRepository } from '../../../core/ports/storage.port.js';
+import type {
+  ConversationMessage,
+  IConversationRepository,
+} from '../../../core/ports/storage.port.js';
 import type { DailyQuotaService } from '../../../core/quota/daily-quota.service.js';
 import type { EffectiveSettingsService } from '../../../core/settings/effective-settings.service.js';
 import { formatUtcResetCountdown, isValidIanaTimezone } from '../../../shared/date.helpers.js';
 import { assertManageGuild } from '../../../shared/discord.helpers.js';
+import { LruCache } from '../../../shared/lru-cache.js';
 import { truncateText } from '../../../shared/text.helpers.js';
 import {
   YUNIMI_ACCENT_COLOR,
@@ -52,11 +60,16 @@ export const SETTINGS_CUSTOM_IDS = {
   USER_TZ_OPEN: 'yunimi:u:tz_open',
   USER_TZ_MODAL: 'yunimi:u:tz_modal',
   USER_TZ_INPUT: 'yunimi:u:tz_input',
+  USER_PERS_OPEN: 'yunimi:u:pers_open',
+  USER_PERS_MODAL: 'yunimi:u:pers_modal',
+  USER_PERS_INPUT: 'yunimi:u:pers_input',
+  USER_PERS_CLEAR: 'yunimi:u:pers_clear',
   USER_FMT_TEXT: 'yunimi:u:fmt_text',
   USER_FMT_V2: 'yunimi:u:fmt_v2',
   USER_CONT_TOGGLE: 'yunimi:u:cont_toggle',
   USER_MEM_TOGGLE: 'yunimi:u:mem_toggle',
   USER_MEM_VIEW: 'yunimi:u:mem_view',
+  USER_DOWNLOAD_HIST: 'yunimi:u:dl_hist',
   USER_MEM_WIPE_ASK: 'yunimi:u:mem_wipe_ask',
   USER_MEM_WIPE_CONFIRM: 'yunimi:u:mem_wipe_confirm',
   USER_CLEAR_ASK: 'yunimi:u:clear_ask',
@@ -64,8 +77,14 @@ export const SETTINGS_CUSTOM_IDS = {
 
   // Server actions
   SERVER_OVERRIDE_TOGGLE: 'yunimi:s:override_toggle',
+  SERVER_PERS_OPEN: 'yunimi:s:pers_open',
+  SERVER_PERS_MODAL: 'yunimi:s:pers_modal',
+  SERVER_PERS_INPUT: 'yunimi:s:pers_input',
+  SERVER_PERS_CLEAR: 'yunimi:s:pers_clear',
   SERVER_MEM_TOGGLE: 'yunimi:s:mem_toggle',
   SERVER_MEM_VIEW: 'yunimi:s:mem_view',
+  SERVER_HISTORY_TOGGLE: 'yunimi:s:history_toggle',
+  SERVER_DOWNLOAD_HIST: 'yunimi:s:dl_hist',
   SERVER_MEM_CLEAR_ASK: 'yunimi:s:mem_clear_ask',
   SERVER_MEM_CLEAR_CONFIRM: 'yunimi:s:mem_clear_confirm',
   SERVER_FMT_TEXT: 'yunimi:s:fmt_text',
@@ -88,6 +107,61 @@ export interface SettingsUiDeps {
 
 const TOTAL_USER_PAGES = 3;
 const TOTAL_SERVER_PAGES = 3;
+const PANEL_AUTO_DELETE_MS = 5 * 60_000;
+const MAX_TRACKED_PANELS = 250;
+const MAX_PERSONALITY_CHARS = 500;
+const MAX_EXPORT_BYTES = 48 * 1024;
+const EXPORT_COOLDOWN_MS = 15_000;
+
+/**
+ * Bounded auto-delete manager for settings panels (max 250 panels, .unref() timers).
+ * Safe for 1k+ concurrent live users: evicts oldest timer on cap and resets TTL on clicks.
+ */
+class SettingsPanelAutoDeleter {
+  private readonly timers = new Map<string, NodeJS.Timeout>();
+
+  touch(
+    panelKey: string,
+    deleteFn: () => Promise<unknown>,
+  ): void {
+    const existing = this.timers.get(panelKey);
+    if (existing) {
+      clearTimeout(existing);
+      this.timers.delete(panelKey);
+    }
+
+    if (this.timers.size >= MAX_TRACKED_PANELS) {
+      const oldestKey = this.timers.keys().next().value as string | undefined;
+      if (oldestKey !== undefined) {
+        const oldestTimer = this.timers.get(oldestKey);
+        if (oldestTimer) clearTimeout(oldestTimer);
+        this.timers.delete(oldestKey);
+      }
+    }
+
+    const timer = setTimeout(() => {
+      this.timers.delete(panelKey);
+      void deleteFn().catch(() => undefined);
+    }, PANEL_AUTO_DELETE_MS);
+    timer.unref();
+    this.timers.set(panelKey, timer);
+  }
+}
+
+const panelAutoDeleter = new SettingsPanelAutoDeleter();
+const downloadCooldowns = new LruCache<string, number>(1_000, EXPORT_COOLDOWN_MS);
+
+function formatHistoryExport(title: string, messages: readonly ConversationMessage[]): Buffer {
+  const header = `Yunimi Conversation Export — ${title}\nExported: ${new Date().toISOString()}\nMessages: ${messages.length}\n${'='.repeat(60)}\n\n`;
+  const lines = messages.map((m) => {
+    const ts = m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp);
+    const who = m.role === 'model' ? 'Yunimi' : (m.authorName ?? m.authorId ?? 'User');
+    return `[${ts}] ${who}:\n${m.content}\n`;
+  });
+  const text = `${header}${lines.join('\n')}`;
+  const buf = Buffer.from(text, 'utf8');
+  return buf.byteLength > MAX_EXPORT_BYTES ? buf.subarray(0, MAX_EXPORT_BYTES) : buf;
+}
 
 function toggleAccessory(customId: string, enabled: boolean): ButtonBuilder {
   return new ButtonBuilder()
@@ -163,7 +237,7 @@ export function renderMainSettingsHub(canManageGuild: boolean): ContainerBuilder
       new SectionBuilder()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
-            '**User Settings**\nResponse format, timezone, continuous reply, personal memory, and quota.',
+            '**User Settings**\nResponse format, timezone, custom personality, continuous reply, memory, and history.',
           ),
         )
         .setButtonAccessory(
@@ -181,7 +255,7 @@ export function renderMainSettingsHub(canManageGuild: boolean): ContainerBuilder
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Server Settings**\nServer overrides, allowed & continuous channels, shared memory, and quota.',
+              '**Server Settings**\nServer overrides, server personality, channels, server-wide history & memory, and exports.',
             ),
           )
           .setButtonAccessory(
@@ -196,7 +270,9 @@ export function renderMainSettingsHub(canManageGuild: boolean): ContainerBuilder
   container
     .addSeparatorComponents(divider())
     .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent('-# Changes are saved automatically.'),
+      new TextDisplayBuilder().setContent(
+        '-# Changes are saved automatically • Panel auto-closes after 5 min of inactivity.',
+      ),
     );
 
   return container;
@@ -226,6 +302,9 @@ export async function renderUserSettingsPage(
     .addSeparatorComponents(divider());
 
   if (page === 1) {
+    const persPreview = user.customPersonality
+      ? `Active: \`${truncateText(user.customPersonality, 90)}\``
+      : 'Default Yunimi personality';
     container
       .addSectionComponents(
         new SectionBuilder()
@@ -240,6 +319,25 @@ export async function renderUserSettingsPage(
               .setLabel('Edit Timezone')
               .setStyle(ButtonStyle.Secondary),
           ),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Custom Personality**${lockedByServer && guild?.customPersonality ? ' *(overridden by Server Settings)*' : ''}\n${persPreview}`,
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_OPEN)
+            .setLabel(user.customPersonality ? 'Edit Personality' : 'Set Personality')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_CLEAR)
+            .setLabel('Reset')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!user.customPersonality),
+        ),
       )
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
@@ -313,6 +411,20 @@ export async function renderUserSettingsPage(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
+              '**Download DM History**\nExport your recent DM conversation window as a `.txt` file.',
+            ),
+          )
+          .setButtonAccessory(
+            new ButtonBuilder()
+              .setCustomId(SETTINGS_CUSTOM_IDS.USER_DOWNLOAD_HIST)
+              .setLabel('Download')
+              .setStyle(ButtonStyle.Secondary),
+          ),
+      )
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
               '**Clear DM Context**\nClears recent DM conversation history with Yunimi.',
             ),
           )
@@ -378,17 +490,37 @@ export async function renderServerSettingsPage(
     .addSeparatorComponents(divider());
 
   if (page === 1) {
+    const persPreview = guild.customPersonality
+      ? `Active: \`${truncateText(guild.customPersonality, 90)}\``
+      : 'Default Yunimi personality';
     container
       .addSectionComponents(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Server Override**\nForce this server’s response format for all members here.',
+              '**Server Override**\nForce this server’s response format & custom personality for all members here.',
             ),
           )
           .setButtonAccessory(
             toggleAccessory(SETTINGS_CUSTOM_IDS.SERVER_OVERRIDE_TOGGLE, guild.serverOverride),
           ),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Server Personality**\n${persPreview}`),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_OPEN)
+            .setLabel(guild.customPersonality ? 'Edit Personality' : 'Set Personality')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_CLEAR)
+            .setLabel('Reset')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!guild.customPersonality),
+        ),
       )
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
@@ -479,17 +611,29 @@ export async function renderServerSettingsPage(
     const resetText = formatUtcResetCountdown();
     const guildUsed = quota.guildUsed ?? 0;
     const guildLimit = quota.guildLimit ?? guild.dailyQuotaLimit ?? 1000;
+    const serverWideOn = Boolean(guild.serverChatHistory);
 
     container
       .addSectionComponents(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Shared Server Memory**\nOpt-in shared server facts, member roles, and public social context.',
+              '**Shared Server Memory**\nOpt-in shared server facts, member roles, and public social context (DM secrets stay private).',
             ),
           )
           .setButtonAccessory(
             toggleAccessory(SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE, guild.serverMemoryEnabled),
+          ),
+      )
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Server-Wide Shared History**\nShare one bounded conversation window & episodic recap across all channels in this server.',
+            ),
+          )
+          .setButtonAccessory(
+            toggleAccessory(SETTINGS_CUSTOM_IDS.SERVER_HISTORY_TOGGLE, serverWideOn),
           ),
       )
       .addSectionComponents(
@@ -516,7 +660,21 @@ export async function renderServerSettingsPage(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Clear Channel Context**\nClears recent conversation history in this channel.',
+              `**Download ${serverWideOn ? 'Server' : 'Channel'} History**\nExport the recent conversation window as a \`.txt\` file.`,
+            ),
+          )
+          .setButtonAccessory(
+            new ButtonBuilder()
+              .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_DOWNLOAD_HIST)
+              .setLabel('Download')
+              .setStyle(ButtonStyle.Secondary),
+          ),
+      )
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              `**Clear ${serverWideOn ? 'Server' : 'Channel'} Context**\nClears recent conversation history ${serverWideOn ? 'across this server' : 'in this channel'}.`,
             ),
           )
           .setButtonAccessory(
@@ -526,7 +684,7 @@ export async function renderServerSettingsPage(
                   ? SETTINGS_CUSTOM_IDS.SERVER_CLEAR_CONFIRM
                   : SETTINGS_CUSTOM_IDS.SERVER_CLEAR_ASK,
               )
-              .setLabel(opts.confirmClear ? 'Confirm Clear' : 'Clear Channel')
+              .setLabel(opts.confirmClear ? 'Confirm Clear' : 'Clear Context')
               .setStyle(ButtonStyle.Danger),
           ),
       )
@@ -567,6 +725,9 @@ export async function replyWithMainSettingsHub(
     flags: v2EphemeralFlags(),
     components: [renderMainSettingsHub(canManage)],
   });
+  panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+    interaction.deleteReply(),
+  );
 }
 
 export async function handleSettingsButton(
@@ -580,6 +741,10 @@ export async function handleSettingsButton(
   const guildId = interaction.guildId;
   const channelId = interaction.channelId;
   const canManage = Boolean(guildId && assertManageGuild(interaction));
+  const panelKey = `${userId}:${channelId}`;
+
+  // Refresh bounded auto-delete TTL on every interaction with the panel
+  panelAutoDeleter.touch(panelKey, () => interaction.deleteReply());
 
   if (id === SETTINGS_CUSTOM_IDS.NAV_MAIN) {
     await interaction.update({ components: [renderMainSettingsHub(canManage)] });
@@ -618,6 +783,39 @@ export async function handleSettingsButton(
         ),
       );
     await interaction.showModal(modal);
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.USER_PERS_OPEN) {
+    const current = await deps.settingsService.getUserSettings(userId);
+    const modal = new ModalBuilder()
+      .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_MODAL)
+      .setTitle('Custom Personality (Personal)')
+      .addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_INPUT)
+            .setLabel('Tone / style instructions (max 500 chars)')
+            .setStyle(TextInputStyle.Paragraph)
+            .setValue(current.customPersonality ?? '')
+            .setPlaceholder('e.g. Reply concisely with dry humor and code examples.')
+            .setRequired(false)
+            .setMaxLength(MAX_PERSONALITY_CHARS),
+        ),
+      );
+    await interaction.showModal(modal);
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.USER_PERS_CLEAR) {
+    await deps.settingsService.updateUserSettings(userId, { customPersonality: null });
+    await interaction.update({
+      components: [
+        await renderUserSettingsPage(1, userId, guildId, deps, {
+          statusNote: 'Personal custom personality reset to default.',
+        }),
+      ],
+    });
     return;
   }
 
@@ -679,6 +877,41 @@ export async function handleSettingsButton(
             ),
           ),
       ],
+    });
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.USER_DOWNLOAD_HIST) {
+    if (downloadCooldowns.get(userId)) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(3, userId, guildId, deps, {
+            statusNote: 'Please wait a few seconds before downloading history again.',
+          }),
+        ],
+      });
+      return;
+    }
+    downloadCooldowns.set(userId, Date.now());
+    const messages = await deps.conversationRepo.getRecent(
+      `dm:${userId}`,
+      LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+    );
+    if (messages.length === 0) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(3, userId, guildId, deps, {
+            statusNote: 'No recent DM conversation history to export.',
+          }),
+        ],
+      });
+      return;
+    }
+    const buf = formatHistoryExport(`DM (${interaction.user.username})`, messages);
+    await interaction.reply({
+      content: `Exported ${messages.length} recent DM message(s).`,
+      files: [new AttachmentBuilder(buf, { name: 'yunimi-dm-history.txt' })],
+      ephemeral: true,
     });
     return;
   }
@@ -764,6 +997,39 @@ export async function handleSettingsButton(
     return;
   }
 
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_PERS_OPEN) {
+    const current = await deps.settingsService.getGuildSettings(guildId);
+    const modal = new ModalBuilder()
+      .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_MODAL)
+      .setTitle('Custom Personality (Server)')
+      .addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_INPUT)
+            .setLabel('Server tone / style instructions (max 500 chars)')
+            .setStyle(TextInputStyle.Paragraph)
+            .setValue(current.customPersonality ?? '')
+            .setPlaceholder('e.g. Keep replies upbeat and gaming-themed for our server.')
+            .setRequired(false)
+            .setMaxLength(MAX_PERSONALITY_CHARS),
+        ),
+      );
+    await interaction.showModal(modal);
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_PERS_CLEAR) {
+    await deps.settingsService.updateGuildSettings(guildId, { customPersonality: null });
+    await interaction.update({
+      components: [
+        await renderServerSettingsPage(1, guildId, channelId, userId, deps, {
+          statusNote: 'Server custom personality reset to default.',
+        }),
+      ],
+    });
+    return;
+  }
+
   if (id === SETTINGS_CUSTOM_IDS.SERVER_FMT_TEXT || id === SETTINGS_CUSTOM_IDS.SERVER_FMT_V2) {
     const format = id === SETTINGS_CUSTOM_IDS.SERVER_FMT_V2 ? 'v2_card' : 'text';
     await deps.settingsService.updateGuildSettings(guildId, { responseFormat: format });
@@ -815,6 +1081,24 @@ export async function handleSettingsButton(
     return;
   }
 
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_HISTORY_TOGGLE) {
+    const current = await deps.settingsService.getGuildSettings(guildId);
+    const nextVal = !current.serverChatHistory;
+    await deps.settingsService.updateGuildSettings(guildId, {
+      serverChatHistory: nextVal,
+    });
+    await interaction.update({
+      components: [
+        await renderServerSettingsPage(3, guildId, channelId, userId, deps, {
+          statusNote: nextVal
+            ? 'Server-wide shared history enabled across channels.'
+            : 'Switched back to isolated per-channel conversation history.',
+        }),
+      ],
+    });
+    return;
+  }
+
   if (id === SETTINGS_CUSTOM_IDS.SERVER_MEM_VIEW) {
     if (!deps.guildMemoryService) {
       await interaction.update({
@@ -849,6 +1133,45 @@ export async function handleSettingsButton(
     return;
   }
 
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_DOWNLOAD_HIST) {
+    if (downloadCooldowns.get(`s:${userId}`)) {
+      await interaction.update({
+        components: [
+          await renderServerSettingsPage(3, guildId, channelId, userId, deps, {
+            statusNote: 'Please wait a few seconds before downloading history again.',
+          }),
+        ],
+      });
+      return;
+    }
+    downloadCooldowns.set(`s:${userId}`, Date.now());
+    const guild = await deps.settingsService.getGuildSettings(guildId);
+    const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
+    const messages = await deps.conversationRepo.getRecent(
+      convKey,
+      LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+    );
+    if (messages.length === 0) {
+      await interaction.update({
+        components: [
+          await renderServerSettingsPage(3, guildId, channelId, userId, deps, {
+            statusNote: 'No recent conversation history to export.',
+          }),
+        ],
+      });
+      return;
+    }
+    const label = guild.serverChatHistory ? `Server (${interaction.guild?.name ?? guildId})` : `Channel #${channelId}`;
+    const buf = formatHistoryExport(label, messages);
+    const filename = guild.serverChatHistory ? 'yunimi-server-history.txt' : 'yunimi-channel-history.txt';
+    await interaction.reply({
+      content: `Exported ${messages.length} recent message(s).`,
+      files: [new AttachmentBuilder(buf, { name: filename })],
+      ephemeral: true,
+    });
+    return;
+  }
+
   if (id === SETTINGS_CUSTOM_IDS.SERVER_CLEAR_ASK) {
     await interaction.update({
       components: [
@@ -859,11 +1182,15 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.SERVER_CLEAR_CONFIRM) {
-    await deps.conversationRepo.clear(`guild:${guildId}:channel:${channelId}`);
+    const guild = await deps.settingsService.getGuildSettings(guildId);
+    const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
+    await deps.conversationRepo.clear(convKey);
     await interaction.update({
       components: [
         await renderServerSettingsPage(3, guildId, channelId, userId, deps, {
-          statusNote: 'Channel conversation context cleared.',
+          statusNote: guild.serverChatHistory
+            ? 'Server-wide conversation context cleared.'
+            : 'Channel conversation context cleared.',
         }),
       ],
     });
@@ -911,6 +1238,10 @@ export async function handleSettingsChannelSelect(
     return;
   }
 
+  panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+    interaction.deleteReply(),
+  );
+
   const selected = [...interaction.values];
   if (id === SETTINGS_CUSTOM_IDS.SERVER_ALLOWED_CH) {
     await deps.settingsService.updateGuildSettings(interaction.guildId, {
@@ -939,28 +1270,100 @@ export async function handleSettingsModalSubmit(
   interaction: ModalSubmitInteraction,
   deps: SettingsUiDeps,
 ): Promise<void> {
-  if (interaction.customId !== SETTINGS_CUSTOM_IDS.USER_TZ_MODAL) return;
+  const id = interaction.customId;
 
-  const tz = interaction.fields.getTextInputValue(SETTINGS_CUSTOM_IDS.USER_TZ_INPUT).trim();
-  if (!isValidIanaTimezone(tz)) {
+  if (id === SETTINGS_CUSTOM_IDS.USER_TZ_MODAL) {
+    const tz = interaction.fields.getTextInputValue(SETTINGS_CUSTOM_IDS.USER_TZ_INPUT).trim();
+    if (!isValidIanaTimezone(tz)) {
+      await interaction.reply({
+        flags: v2EphemeralFlags(),
+        components: [
+          buildErrorCard(
+            `\`${tz}\` is not a valid IANA timezone. Examples: \`Asia/Kolkata\`, \`America/New_York\`, \`UTC\`.`,
+          ),
+        ],
+      });
+      return;
+    }
+
+    await deps.settingsService.updateUserSettings(interaction.user.id, { timezone: tz });
     await interaction.reply({
       flags: v2EphemeralFlags(),
       components: [
-        buildErrorCard(
-          `\`${tz}\` is not a valid IANA timezone. Examples: \`Asia/Kolkata\`, \`America/New_York\`, \`UTC\`.`,
-        ),
+        await renderUserSettingsPage(1, interaction.user.id, interaction.guildId, deps, {
+          statusNote: `Timezone updated to ${tz}.`,
+        }),
       ],
     });
+    panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+      interaction.deleteReply(),
+    );
     return;
   }
 
-  await deps.settingsService.updateUserSettings(interaction.user.id, { timezone: tz });
-  await interaction.reply({
-    flags: v2EphemeralFlags(),
-    components: [
-      await renderUserSettingsPage(1, interaction.user.id, interaction.guildId, deps, {
-        statusNote: `Timezone updated to ${tz}.`,
-      }),
-    ],
-  });
+  if (id === SETTINGS_CUSTOM_IDS.USER_PERS_MODAL) {
+    const raw = interaction.fields
+      .getTextInputValue(SETTINGS_CUSTOM_IDS.USER_PERS_INPUT)
+      .trim()
+      .slice(0, MAX_PERSONALITY_CHARS);
+    await deps.settingsService.updateUserSettings(interaction.user.id, {
+      customPersonality: raw || null,
+    });
+    await interaction.reply({
+      flags: v2EphemeralFlags(),
+      components: [
+        await renderUserSettingsPage(1, interaction.user.id, interaction.guildId, deps, {
+          statusNote: raw
+            ? 'Personal custom personality updated.'
+            : 'Personal custom personality cleared.',
+        }),
+      ],
+    });
+    panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+      interaction.deleteReply(),
+    );
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_PERS_MODAL) {
+    const canManageModal = Boolean(
+      interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
+    );
+    if (!interaction.guildId || !canManageModal) {
+      await interaction.reply({
+        flags: v2EphemeralFlags(),
+        components: [
+          buildErrorCard('You need the **Manage Server** permission to edit server personality.'),
+        ],
+      });
+      return;
+    }
+    const raw = interaction.fields
+      .getTextInputValue(SETTINGS_CUSTOM_IDS.SERVER_PERS_INPUT)
+      .trim()
+      .slice(0, MAX_PERSONALITY_CHARS);
+    await deps.settingsService.updateGuildSettings(interaction.guildId, {
+      customPersonality: raw || null,
+    });
+    await interaction.reply({
+      flags: v2EphemeralFlags(),
+      components: [
+        await renderServerSettingsPage(
+          1,
+          interaction.guildId,
+          interaction.channelId ?? '',
+          interaction.user.id,
+          deps,
+          {
+            statusNote: raw
+              ? 'Server custom personality updated.'
+              : 'Server custom personality cleared.',
+          },
+        ),
+      ],
+    });
+    panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+      interaction.deleteReply(),
+    );
+  }
 }

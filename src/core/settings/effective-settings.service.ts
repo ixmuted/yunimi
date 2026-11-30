@@ -24,6 +24,8 @@ export interface EffectiveSettings {
   memoryEnabled: boolean;
   memoryShowFooter: boolean;
   serverMemoryEnabled: boolean;
+  serverChatHistory: boolean;
+  customPersonality: string | null;
 }
 
 const defaultUserSettings = (userId: string): UserSettings => ({
@@ -36,6 +38,7 @@ const defaultUserSettings = (userId: string): UserSettings => ({
   memoryIncludeSensitive: false,
   memoryShowFooter: true,
   memoryVersion: 0,
+  customPersonality: null,
   updatedAt: new Date(0),
 });
 
@@ -49,6 +52,8 @@ const defaultGuildSettings = (guildId: string): GuildSettings => ({
   dailyQuotaLimit: LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
   memoryAllowed: true,
   serverMemoryEnabled: false,
+  serverChatHistory: false,
+  customPersonality: null,
   updatedAt: new Date(0),
 });
 
@@ -145,6 +150,11 @@ export class EffectiveSettingsService {
       memoryEnabled: Boolean(user.memoryEnabled && memoryAllowed),
       memoryShowFooter: Boolean(user.memoryShowFooter),
       serverMemoryEnabled: Boolean(guild?.serverMemoryEnabled),
+      serverChatHistory: Boolean(guild?.serverChatHistory),
+      customPersonality:
+        serverOverride && guild?.customPersonality
+          ? guild.customPersonality
+          : (user.customPersonality ?? guild?.customPersonality ?? null),
     };
   }
 

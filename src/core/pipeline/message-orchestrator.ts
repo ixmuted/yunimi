@@ -72,8 +72,10 @@ export function buildConversationKey(
   guildId: string | null,
   channelId: string,
   userId: string,
+  serverChatHistory = false,
 ): string {
-  return guildId ? `guild:${guildId}:channel:${channelId}` : `dm:${userId}`;
+  if (!guildId) return `dm:${userId}`;
+  return serverChatHistory ? `guild:${guildId}:shared` : `guild:${guildId}:channel:${channelId}`;
 }
 
 export class MessageOrchestrator {
@@ -216,6 +218,7 @@ export class MessageOrchestrator {
           message.guildId,
           message.channelId,
           message.authorId,
+          effective.serverChatHistory,
         );
         const recentMessages = await this.deps.conversationRepo.getRecent(
           convKey,
@@ -283,6 +286,7 @@ export class MessageOrchestrator {
           userMemory,
           guildMemory,
           episodicSummaries,
+          customPersonality: effective.customPersonality,
         });
 
         const urlContextEnabled = triage.needsUrlContext && message.detectedUrls.length > 0;

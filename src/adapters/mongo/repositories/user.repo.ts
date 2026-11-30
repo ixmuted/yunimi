@@ -15,6 +15,7 @@ interface UserDoc {
   memoryIncludeSensitive?: boolean;
   memoryShowFooter?: boolean;
   memoryVersion?: number;
+  customPersonality?: string | null;
   updatedAt: Date;
 }
 
@@ -36,6 +37,7 @@ export class MongoUserRepository implements IUserRepository {
       memoryIncludeSensitive: Boolean(doc.memoryIncludeSensitive ?? false),
       memoryShowFooter: doc.memoryShowFooter ?? true,
       memoryVersion: doc.memoryVersion ?? 0,
+      customPersonality: doc.customPersonality ?? null,
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -54,6 +56,10 @@ export class MongoUserRepository implements IUserRepository {
         patch.memoryIncludeSensitive ?? existing?.memoryIncludeSensitive ?? false,
       memoryShowFooter: patch.memoryShowFooter ?? existing?.memoryShowFooter ?? true,
       memoryVersion: patch.memoryVersion ?? existing?.memoryVersion ?? 0,
+      customPersonality:
+        patch.customPersonality !== undefined
+          ? (patch.customPersonality ? patch.customPersonality.trim().slice(0, 500) : null)
+          : (existing?.customPersonality ?? null),
       updatedAt: now,
     };
 
@@ -71,6 +77,7 @@ export class MongoUserRepository implements IUserRepository {
             memoryIncludeSensitive: merged.memoryIncludeSensitive,
             memoryShowFooter: merged.memoryShowFooter,
             memoryVersion: merged.memoryVersion,
+            customPersonality: merged.customPersonality ?? null,
             updatedAt: now,
           },
         },

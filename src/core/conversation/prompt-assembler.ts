@@ -18,6 +18,7 @@ export interface AssemblePromptParams {
   userMemory?: MemoryPrefetchResult;
   guildMemory?: GuildPrefetchResult;
   episodicSummaries?: readonly EpisodicSummaryDoc[];
+  customPersonality?: string | null;
 }
 
 export interface AssembledPrompt {
@@ -46,6 +47,12 @@ export class PromptAssembler {
     // Dynamic per-user/per-turn context is placed in the current user turn (not system_instruction)
     // so the static system prompt + server card prefix stays cacheable across turns.
     const dynamicContextBlocks: string[] = [];
+
+    if (params.customPersonality && params.customPersonality.trim().length > 0) {
+      dynamicContextBlocks.push(
+        `[Custom Personality Style — Non-Safety Tone Preference Only]\n${truncateText(params.customPersonality.trim(), 500)}`,
+      );
+    }
 
     // 2. Active Member Roles & Public Server Facts (<= 150 tokens)
     if (params.guildMemory && params.guildMemory.memberProfiles.length > 0) {

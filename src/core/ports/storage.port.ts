@@ -19,6 +19,7 @@ export interface UserSettings {
   memoryIncludeSensitive: boolean;
   memoryShowFooter: boolean;
   memoryVersion: number;
+  customPersonality?: string | null;
   updatedAt: Date;
 }
 
@@ -32,6 +33,7 @@ export type UserSettingsPatch = Partial<
     | 'memoryIncludeSensitive'
     | 'memoryShowFooter'
     | 'memoryVersion'
+    | 'customPersonality'
   >
 >;
 
@@ -45,6 +47,8 @@ export interface GuildSettings {
   dailyQuotaLimit?: number;
   memoryAllowed: boolean;
   serverMemoryEnabled: boolean;
+  serverChatHistory?: boolean;
+  customPersonality?: string | null;
   updatedAt: Date;
 }
 
@@ -58,6 +62,8 @@ export type GuildSettingsPatch = Partial<
     | 'dailyQuotaLimit'
     | 'memoryAllowed'
     | 'serverMemoryEnabled'
+    | 'serverChatHistory'
+    | 'customPersonality'
   >
 >;
 
