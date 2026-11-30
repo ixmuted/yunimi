@@ -84,8 +84,7 @@ export class SafetyBlockedError extends YunimiError {
     super(message ?? `Request blocked by safety filter (${safetyCode})`, {
       code: 'SAFETY_BLOCKED',
       statusCode: 400,
-      userMessage:
-        "I can't help with that request because it triggered a safety filter.",
+      userMessage: "I can't help with that request.",
       details: { safetyCode },
       cause,
     });
@@ -124,7 +123,7 @@ export class ExternalServiceError extends YunimiError {
     super(message, {
       code: 'EXTERNAL_SERVICE_ERROR',
       statusCode: 502,
-      userMessage: 'An upstream service is temporarily unavailable. Try again shortly.',
+      userMessage: "I'm a bit busy right now — try again in a moment.",
       details,
       cause,
     });
@@ -148,4 +147,27 @@ export function isSafetyError(err: unknown): boolean {
   const record = err as Record<string, unknown>;
   const code = typeof record['code'] === 'string' ? record['code'].toLowerCase() : '';
   return SAFETY_ERROR_CODES.has(code);
+}
+
+/**
+ * Maps any internal error into a simple, non-confidential user-facing message.
+ * Never leaks stack traces, API keys, model IDs, database URIs, or raw SDK errors.
+ */
+export function toSafeUserError(
+  err: unknown,
+  fallback = 'Something went wrong on my end — try again in a moment.',
+): string {
+  if (err instanceof YunimiError) {
+    return err.userMessage;
+  }
+  if (isSafetyError(err)) {
+    return "I can't help with that request.";
+  }
+  if (err && typeof err === 'object') {
+    const name = 'name' in err ? String((err as { name?: unknown }).name ?? '') : '';
+    if (name === 'GeminiPoolExhaustedError') {
+      return "I'm a bit busy right now — try again in a moment.";
+    }
+  }
+  return fallback;
 }

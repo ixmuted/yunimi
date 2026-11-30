@@ -425,12 +425,25 @@ export function buildModelAwareInteractionPayload(
   if (params.tools && params.tools.length > 0) {
     const allTools = params.tools as ToolDeclaration[];
     if (gemma) {
-      // Gemma 4 does NOT support server-side tool_search / defer_loading:
-      // Strip tool_search/defer_loading and send only Decision-1 eagerly routed tools when routing is active.
+      // Gemma 4 does NOT support server-side tool_search / defer_loading and cannot combine
+      // built-in google_search with custom functions in one call:
+      // - If no non-search custom tools are needed AND search is requested, leave custom tools
+      //   empty so Gemma uses native google_search directly in 1 call.
+      // - If custom tools ARE active, include the custom `web_search` fallback tool alongside them.
       const routingActive = allTools.some((t) => t.deferLoading !== undefined);
-      const gemmaTools = routingActive
-        ? allTools.filter((t) => t.deferLoading === false)
-        : allTools;
+      const webSearchTool = allTools.find((t) => t.name === 'web_search');
+      const otherTools = allTools.filter((t) => t.name !== 'web_search');
+      const routedOthers = routingActive
+        ? otherTools.filter((t) => t.deferLoading === false)
+        : otherTools;
+
+      const useNativeSearchOnly = routedOthers.length === 0 && Boolean(params.enableGoogleSearch);
+      const gemmaTools = useNativeSearchOnly
+        ? []
+        : webSearchTool && (routedOthers.length > 0 || !routingActive)
+          ? [...routedOthers, webSearchTool]
+          : routedOthers;
+
       for (const tool of gemmaTools) {
         toolsList.push({
           type: 'function',
@@ -441,11 +454,14 @@ export function buildModelAwareInteractionPayload(
         customToolsAdded += 1;
       }
     } else {
-      const hasDeferred = allTools.some((t) => t.deferLoading === true);
+      // Gemini models have native google_search + url_context combined with custom tools:
+      // always strip the Gemma-only `web_search` fallback tool to avoid duplicate search tools.
+      const geminiTools = allTools.filter((t) => t.name !== 'web_search');
+      const hasDeferred = geminiTools.some((t) => t.deferLoading === true);
       if (hasDeferred) {
         toolsList.push({ type: 'tool_search' });
       }
-      for (const tool of allTools) {
+      for (const tool of geminiTools) {
         const fnDecl: Record<string, unknown> = {
           type: 'function',
           name: tool.name,

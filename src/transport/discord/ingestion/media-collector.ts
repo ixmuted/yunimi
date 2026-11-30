@@ -126,24 +126,29 @@ export async function collectOwnerServerMedia(params: {
       continue;
     }
     if (sticker.format === StickerFormatType.Lottie) {
+      const tags = sticker.tags ? ` (${sticker.tags})` : '';
+      const desc = sticker.description ? ` — ${sticker.description}` : '';
       items.push({
         kind: 'sticker',
         url: '',
         mimeType: 'text/plain',
         fileName: `${sticker.name}.lottie`,
         sizeBytes: 0,
-        metadataText: `[Lottie Sticker: ${sticker.name}]`,
+        metadataText: `[Animated Lottie Sticker: "${sticker.name}"${tags}${desc}]`,
       });
       continue;
     }
-    const mime = sticker.format === StickerFormatType.GIF ? 'image/gif' : 'image/png';
+    const isGif = sticker.format === StickerFormatType.GIF;
+    const isApng = sticker.format === StickerFormatType.APNG;
+    const mime = isGif ? 'image/gif' : 'image/png';
     items.push({
       kind: 'sticker',
       url: sticker.url,
       mimeType: mime,
-      fileName: `${sticker.name}.${mime === 'image/gif' ? 'gif' : 'png'}`,
+      fileName: `${sticker.name}.${isGif ? 'gif' : 'png'}`,
       sizeBytes: 512 * 1024,
-      isAnimated: sticker.format !== StickerFormatType.PNG,
+      isAnimated: isGif || isApng,
+      metadataText: isApng ? `[Animated APNG Sticker: "${sticker.name}"]` : undefined,
     });
   }
 

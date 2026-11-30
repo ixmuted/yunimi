@@ -87,14 +87,6 @@ export class MediaRouterService {
       return { parts: [], warnings, notes };
     }
 
-    // Enforce 5s per-user media cooldown
-    const lastUpload = this.userCooldowns.get(message.authorId);
-    const now = Date.now();
-    if (lastUpload !== undefined && now - lastUpload < LIMITS.MEDIA.USER_UPLOAD_COOLDOWN_MS) {
-      warnings.push('Media upload cooldown (5s) active; skipped attachments on this message.');
-      return { parts: [], warnings, notes };
-    }
-
     // Separate emojis (cap 5) from standard attachments/media (cap 4)
     const emojis = allItems
       .filter((item) => item.kind === 'emoji')
@@ -111,8 +103,9 @@ export class MediaRouterService {
     const selected = [...boundedAttachments, ...emojis];
     const parts: LlmMediaPart[] = [];
     const userSem = this.getUserSemaphore(message.authorId);
-
-    this.userCooldowns.set(message.authorId, now);
+    const now = Date.now();
+    let uploadCooldownHit = false;
+    let didFilesApiUpload = false;
 
     for (const item of selected) {
       // Lottie stickers or text-only metadata items
@@ -183,6 +176,7 @@ export class MediaRouterService {
           item.kind === 'emoji');
 
       if (useDirectUrl) {
+        if (item.metadataText) notes.push(item.metadataText);
         parts.push({
           kind: 'url',
           mimeType: item.mimeType,
@@ -192,7 +186,18 @@ export class MediaRouterService {
         continue;
       }
 
+      // Enforce 5s cooldown ONLY for heavy Render -> Gemini Files API uploads (not zero-load direct URLs)
+      const lastUpload = this.userCooldowns.get(message.authorId);
+      if (lastUpload !== undefined && now - lastUpload < LIMITS.MEDIA.USER_UPLOAD_COOLDOWN_MS) {
+        if (!uploadCooldownHit) {
+          uploadCooldownHit = true;
+          warnings.push('Large file upload cooldown (5s) active; skipped heavy attachment.');
+        }
+        continue;
+      }
+
       try {
+        didFilesApiUpload = true;
         const uploaded = await this.globalUploadSemaphore.run(() =>
           userSem.run(() =>
             this.filesPort.uploadFromUrl({
@@ -219,6 +224,10 @@ export class MediaRouterService {
         logger.warn({ err, fileName: item.fileName }, 'Failed to stream media to Gemini Files API');
         warnings.push(`Could not process ${item.fileName}.`);
       }
+    }
+
+    if (didFilesApiUpload) {
+      this.userCooldowns.set(message.authorId, now);
     }
 
     // Clean up idle per-user semaphores

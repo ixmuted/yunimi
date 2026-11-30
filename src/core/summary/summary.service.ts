@@ -315,7 +315,7 @@ export class SummaryService {
         summary: '',
         sourceKind: youtube ? 'youtube' : 'website',
         citations: [],
-        error: err instanceof Error ? err.message : 'Failed to summarize that URL.',
+        error: "Couldn't read or summarize that link right now.",
       };
     }
   }
@@ -393,7 +393,7 @@ export class SummaryService {
         summary: '',
         uploadedAsTxtFile: Boolean(uploaded?.uri),
         citations: [],
-        error: err instanceof Error ? err.message : 'Failed to summarize chat transcript.',
+        error: "Couldn't summarize that chat right now.",
       };
     } finally {
       if (uploaded?.name) {

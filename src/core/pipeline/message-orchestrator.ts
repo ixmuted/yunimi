@@ -6,6 +6,7 @@ import {
   RateLimitError,
   SafetyBlockedError,
   isSafetyError,
+  toSafeUserError,
 } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import { truncateText } from '../../shared/text.helpers.js';
@@ -180,7 +181,7 @@ export class MessageOrchestrator {
       await this.deps.transport.sendNotice(
         message.channelId,
         message.messageId,
-        "I can't help with that request because it triggered a safety filter.",
+        "I can't help with that request.",
         true,
       );
       return;
@@ -286,6 +287,7 @@ export class MessageOrchestrator {
           recentMessages,
           currentMessage: message,
           mediaParts: mediaResult.parts,
+          mediaNotes: mediaResult.notes,
           fileSearchChunks,
           userTimezone: effective.timezone,
           userMemory,
@@ -327,6 +329,7 @@ export class MessageOrchestrator {
               userMemoryEnabled: userMemoryOn,
               serverMemoryEnabled: serverMemoryOn,
               giphyEnabled: Boolean(this.deps.giphyEnabled),
+              googleSearchEnabled: this.deps.enableGoogleSearch,
               serverPolicy: { allowModPin: false },
             },
             memoryCtx,
@@ -427,9 +430,7 @@ export class MessageOrchestrator {
       });
     } catch (err) {
       if (isSafetyError(err)) {
-        await streamHandle.fail(
-          "I can't help with that request because it triggered a safety filter.",
-        );
+        await streamHandle.fail("I can't help with that request.");
         return;
       }
       logger.error(
@@ -437,7 +438,7 @@ export class MessageOrchestrator {
         'Failed to process message turn',
       );
       await streamHandle.fail(
-        'Something went wrong while generating a reply. Please try again in a moment.',
+        toSafeUserError(err, 'Something went wrong on my end — try again in a moment.'),
       );
     } finally {
       streamHandle.stopTyping();

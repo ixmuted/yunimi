@@ -13,6 +13,7 @@ export interface AssemblePromptParams {
   recentMessages: readonly ConversationMessage[];
   currentMessage: NormalizedMessage;
   mediaParts: readonly LlmMediaPart[];
+  mediaNotes?: readonly string[];
   fileSearchChunks?: readonly FileSearchChunk[];
   userTimezone: string;
   userMemory?: MemoryPrefetchResult;
@@ -178,6 +179,9 @@ export class PromptAssembler {
       sections.push(params.currentMessage.v2ComponentsText);
     }
     if (params.currentMessage.cleanContent) sections.push(params.currentMessage.cleanContent);
+    if (params.mediaNotes && params.mediaNotes.length > 0) {
+      sections.push(`[Attached Stickers / Media]\n${params.mediaNotes.join('\n')}`);
+    }
     if (params.currentMessage.mentionsBlock) sections.push(params.currentMessage.mentionsBlock);
 
     if (params.fileSearchChunks && params.fileSearchChunks.length > 0) {

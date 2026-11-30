@@ -6,6 +6,7 @@ import {
   type ModelId,
 } from '../../config/models.config.js';
 import { GEMINI_SAFETY_SETTINGS } from '../../config/safety.config.js';
+import { toSafeUserError } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import type {
   ILlmPort,
@@ -177,7 +178,7 @@ export class ToolLoopOrchestrator {
               name: call.name,
               result: {
                 ok: false,
-                error: err instanceof Error ? err.message : 'Tool execution failed',
+                error: toSafeUserError(err, 'That action failed right now.'),
               },
               isError: true,
             };
@@ -201,6 +202,13 @@ export class ToolLoopOrchestrator {
       const toolTurn: LlmTurnMessage = { role: 'tool', parts: resultParts };
       statelessHistory.push(toolTurn);
       currentInput = [toolTurn];
+    }
+
+    for (const cit of ctx.sideEffects.extraCitations) {
+      if (!seenUrls.has(cit.url)) {
+        seenUrls.add(cit.url);
+        citations.push(cit);
+      }
     }
 
     return {

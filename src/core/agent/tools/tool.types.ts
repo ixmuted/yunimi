@@ -1,7 +1,7 @@
 // Pure hexagonal core — ZERO discord.js, mongodb, or @google/genai imports.
 
 import type { DiscordPermName } from '../../ports/discord-actions.port.js';
-import type { ToolDeclaration } from '../../ports/llm.port.js';
+import type { LlmCitation, ToolDeclaration } from '../../ports/llm.port.js';
 import type { MemoryContext } from '../../ports/memory.port.js';
 import type { ConversationMessage } from '../../ports/storage.port.js';
 import type { NormalizedMessage } from '../../ports/transport.port.js';
@@ -41,6 +41,7 @@ export interface ToolFeatureFlags {
   readonly userMemoryEnabled: boolean;
   readonly serverMemoryEnabled: boolean;
   readonly giphyEnabled: boolean;
+  readonly googleSearchEnabled?: boolean;
   readonly serverPolicy: ServerToolPolicyFlags;
 }
 
@@ -54,6 +55,7 @@ export interface ToolSideEffectCollector {
     subreddit: string;
     postLink?: string;
   }>;
+  readonly extraCitations: LlmCitation[];
   abortReply: boolean;
   memoryMutated: boolean;
   searchMemoryExecuted: boolean;
@@ -64,6 +66,7 @@ export function createEmptySideEffects(): ToolSideEffectCollector {
     pendingGifs: [],
     pendingStickers: [],
     pendingMemes: [],
+    extraCitations: [],
     abortReply: false,
     memoryMutated: false,
     searchMemoryExecuted: false,

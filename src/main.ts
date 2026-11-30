@@ -33,6 +33,7 @@ import { MediaFindCapabilityPack } from './core/agent/tools/packs/media-find.pac
 import { MemoryCapabilityPack } from './core/agent/tools/packs/memory.pack.js';
 import { SummaryCapabilityPack } from './core/agent/tools/packs/summary.pack.js';
 import { TimeScheduleCapabilityPack } from './core/agent/tools/packs/time-schedule.pack.js';
+import { WebSearchCapabilityPack } from './core/agent/tools/packs/web-search.pack.js';
 import { ToolRegistry } from './core/agent/tools/tool-registry.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
 import { PromptAssembler } from './core/conversation/prompt-assembler.js';
@@ -196,7 +197,8 @@ async function bootstrap(): Promise<void> {
     .register(new SummaryCapabilityPack(summaryService))
     .register(new DiscordMsgCapabilityPack(discordActions))
     .register(new DiscordInfoCapabilityPack(discordActions))
-    .register(new MediaFindCapabilityPack(mediaSearch));
+    .register(new MediaFindCapabilityPack(mediaSearch))
+    .register(new WebSearchCapabilityPack(llmAdapter));
 
   const mediaRouter = new MediaRouterService(env.OWNER_GUILD_ID, filesAdapter);
   const triageService = new TriageService(decisionAdapter);

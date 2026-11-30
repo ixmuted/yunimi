@@ -1,4 +1,6 @@
 import { LIMITS } from '../../../config/limits.config.js';
+import { toSafeUserError } from '../../../shared/errors.js';
+import { logger } from '../../../shared/logger.js';
 import type { DiscordPermName } from '../../ports/discord-actions.port.js';
 import type { ToolDeclaration } from '../../ports/llm.port.js';
 import type {
@@ -264,8 +266,12 @@ export class ToolRegistry {
           error: `"${toolName}.${action}" timed out after ${this.timeoutMs}ms.`,
         };
       }
-      const message = err instanceof Error ? err.message : 'Unexpected tool failure.';
-      return { ok: false, code: 'EXECUTION_ERROR', error: message };
+      logger.warn({ err, tool: toolName, action }, 'Tool pack execution threw error');
+      return {
+        ok: false,
+        code: 'EXECUTION_ERROR',
+        error: toSafeUserError(err, 'That action failed right now.'),
+      };
     }
   }
 
