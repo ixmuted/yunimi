@@ -7,7 +7,7 @@ import {
 } from 'discord.js';
 import { truncateText } from './text.helpers.js';
 
-export const YUNIMI_ACCENT_COLOR = 0x5865f2;
+export const YUNIMI_ACCENT_COLOR = 0x1b5e20;
 export const YUNIMI_ERROR_COLOR = 0xed4245;
 export const YUNIMI_WARN_COLOR = 0xfee75c;
 

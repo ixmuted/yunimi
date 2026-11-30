@@ -18,7 +18,7 @@ import type {
 import { logger } from '../../../shared/logger.js';
 import { LruCache } from '../../../shared/lru-cache.js';
 import { chunkDiscordText, truncateText } from '../../../shared/text.helpers.js';
-import { buildErrorCard, buildV2ResponseCard } from '../../../shared/ui.helpers.js';
+import { YUNIMI_ACCENT_COLOR, buildErrorCard, buildV2ResponseCard } from '../../../shared/ui.helpers.js';
 import { formatCitationsBlock } from './citation-presenter.js';
 
 interface ActiveTypingEntry {
@@ -224,12 +224,13 @@ export class DiscordStreamPresenter implements ITransportPort {
 
       const embeds: EmbedBuilder[] = [];
       for (const gif of sideEffects.pendingGifs.slice(0, 3)) {
-        const eb = new EmbedBuilder().setImage(gif.url);
+        const eb = new EmbedBuilder().setColor(YUNIMI_ACCENT_COLOR).setImage(gif.url);
         if (gif.title) eb.setFooter({ text: gif.title.slice(0, 100) });
         embeds.push(eb);
       }
       for (const meme of sideEffects.pendingMemes.slice(0, 3)) {
         const eb = new EmbedBuilder()
+          .setColor(YUNIMI_ACCENT_COLOR)
           .setTitle(meme.title.slice(0, 200))
           .setImage(meme.url)
           .setFooter({ text: `r/${meme.subreddit}` });

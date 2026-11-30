@@ -21,6 +21,7 @@ export function registerMessageCreateEvent(
   client.on(Events.MessageCreate, (message: Message) => {
     // Synchronous fast-path reject BEFORE allocating any Promises or normalized objects
     if (message.author.bot || message.system) return;
+    if (message.content.startsWith('!')) return;
     if (deps.isUserRateLimited?.(message.author.id)) return;
     void handleIncomingMessage(client, message, deps);
   });
@@ -35,26 +36,36 @@ async function handleIncomingMessage(
   const isDm = !message.guildId;
   const isMentioned = Boolean(botId && message.mentions.users.has(botId));
 
+  // Check server allowed-channels gate first (matching Lumin's channel restriction behavior)
+  let effective: Awaited<ReturnType<EffectiveSettingsService['resolveEffectiveSettings']>> | null =
+    null;
+  if (message.guildId) {
+    effective = await deps.settingsService.resolveEffectiveSettings(
+      message.author.id,
+      message.guildId,
+    );
+    if (
+      effective.allowedChannels.length > 0 &&
+      !effective.allowedChannels.includes(message.channelId)
+    ) {
+      return;
+    }
+  }
+
   let isReplyToBot = false;
   if (!isDm && !isMentioned && message.reference?.messageId) {
     const refMsg = await message.fetchReference().catch(() => null);
     isReplyToBot = Boolean(botId && refMsg?.author.id === botId);
   }
 
-  let shouldRespond = isDm || isMentioned || isReplyToBot;
+  // Lumin-style OR logic: respond if DM, @mention, reply to bot, channel continuous-reply, OR user continuous-reply
+  const isContinuousChannel = Boolean(
+    message.guildId && effective?.continuousChannels.includes(message.channelId),
+  );
+  const isUserContinuous = Boolean(effective?.continuousReply);
 
-  if (!shouldRespond && message.guildId) {
-    const isContinuousChannel = await deps.settingsService.isContinuousChannel(
-      message.guildId,
-      message.channelId,
-    );
-    if (!isContinuousChannel) return;
-    const effective = await deps.settingsService.resolveEffectiveSettings(
-      message.author.id,
-      message.guildId,
-    );
-    shouldRespond = effective.continuousReply;
-  }
+  const shouldRespond =
+    isDm || isMentioned || isReplyToBot || isContinuousChannel || isUserContinuous;
 
   if (!shouldRespond) return;
 
