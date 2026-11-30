@@ -32,6 +32,18 @@ export const envSchema = z
     GEMINI_API_KEY: optionalNonEmptyString,
     /** Comma-separated pool of Gemini API keys for 3-tier automatic failover. */
     GEMINI_API_KEYS: optionalNonEmptyString,
+    /** Optional Groq API key(s) for Fast Mode (falls back to Gemma 4 if unset or rate-limited). */
+    GROQ_API_KEY: optionalNonEmptyString,
+    GROQ_API_KEYS: optionalNonEmptyString,
+    GROQ_FAST_MODELS: z
+      .string()
+      .default('openai/gpt-oss-20b,openai/gpt-oss-120b,qwen/qwen3.8-27b,allam-2-7b')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
     MONGO_URI: z.string().trim().min(1, 'MONGO_URI is required'),
     MONGO_DB_NAME: z.string().trim().min(1).default('yunimi'),
     /** Single guild ID or comma-separated list of Owner Server guild IDs. */
@@ -119,6 +131,30 @@ export function parseGeminiApiKeys(
     }
   }
   pushKey(env.GEMINI_API_KEY);
+  return out;
+}
+
+/** Parses and deduplicates Groq API keys from GROQ_API_KEYS + GROQ_API_KEY. */
+export function parseGroqApiKeys(
+  env: Pick<Partial<Env>, 'GROQ_API_KEY' | 'GROQ_API_KEYS'>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushKey = (raw: string | undefined): void => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+
+  if (env.GROQ_API_KEYS) {
+    for (const part of env.GROQ_API_KEYS.split(/[\n,;]+/)) {
+      pushKey(part);
+    }
+  }
+  pushKey(env.GROQ_API_KEY);
   return out;
 }
 

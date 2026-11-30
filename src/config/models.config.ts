@@ -5,6 +5,13 @@ export const MODELS = {
   GEMMA_26B: 'gemma-4-26b-a4b-it',
   DECISION: 'gemini-decision-1',
   EMBEDDING: 'gemini-embedding-2',
+  GROQ_GPT_OSS_20B: 'openai/gpt-oss-20b',
+  GROQ_GPT_OSS_120B: 'openai/gpt-oss-120b',
+  GROQ_QWEN_27B: 'qwen/qwen3.8-27b',
+  GROQ_ALLAM_7B: 'allam-2-7b',
+  GROQ_PROMPT_GUARD_22M: 'meta-llama/llama-prompt-guard-2-22m',
+  GROQ_PROMPT_GUARD_86M: 'meta-llama/llama-prompt-guard-2-86m',
+  GROQ_SAFEGUARD_20B: 'openai/gpt-oss-safeguard-20b',
 } as const;
 
 export type ModelId = (typeof MODELS)[keyof typeof MODELS];
@@ -13,6 +20,19 @@ export type ChatModelId =
   | typeof MODELS.FLASH_LITE
   | typeof MODELS.GEMMA_31B
   | typeof MODELS.GEMMA_26B;
+
+/** Conversational Groq models suitable for Fast Mode chat replies. */
+export type GroqModelId =
+  | typeof MODELS.GROQ_GPT_OSS_20B
+  | typeof MODELS.GROQ_GPT_OSS_120B
+  | typeof MODELS.GROQ_QWEN_27B
+  | typeof MODELS.GROQ_ALLAM_7B;
+
+/** Classifier/guardrail Groq models (not conversational chat models). */
+export type GroqGuardModelId =
+  | typeof MODELS.GROQ_PROMPT_GUARD_22M
+  | typeof MODELS.GROQ_PROMPT_GUARD_86M
+  | typeof MODELS.GROQ_SAFEGUARD_20B;
 
 /** Temporarily disabled for normal chat; still available for Gemini-required features (e.g. SummaryService). */
 export const DISABLED_CHAT_MODELS: ReadonlySet<ModelId> = new Set<ModelId>([
@@ -23,6 +43,14 @@ export const DISABLED_CHAT_MODELS: ReadonlySet<ModelId> = new Set<ModelId>([
 export const DEFAULT_CHAT_FALLBACK_CHAIN: readonly ChatModelId[] = [
   MODELS.GEMMA_31B,
   MODELS.GEMMA_26B,
+] as const;
+
+/** Default Groq free-tier Fast Mode chat fallback chain (falls back to Gemma 4 if all fail). */
+export const DEFAULT_GROQ_FAST_CHAIN: readonly GroqModelId[] = [
+  MODELS.GROQ_GPT_OSS_20B,
+  MODELS.GROQ_GPT_OSS_120B,
+  MODELS.GROQ_QWEN_27B,
+  MODELS.GROQ_ALLAM_7B,
 ] as const;
 
 /** Fallback chain for features that require Gemini-only capabilities (url_context, Files API, etc.). */
@@ -45,6 +73,15 @@ export const FORCED_THINKING_LEVEL: ThinkingLevel = 'low';
 
 export function isGemmaModel(model: string): boolean {
   return model.startsWith('gemma-');
+}
+
+export function isGroqModel(model: string): boolean {
+  return (
+    model === MODELS.GROQ_GPT_OSS_20B ||
+    model === MODELS.GROQ_GPT_OSS_120B ||
+    model === MODELS.GROQ_QWEN_27B ||
+    model === MODELS.GROQ_ALLAM_7B
+  );
 }
 
 export function resolveWireThinkingLevel(
@@ -94,9 +131,45 @@ export const MODEL_PRICING: Readonly<Record<ModelId, ModelPricingRate>> = {
     cachedInputPer1M: 0,
     outputPer1M: 0,
   },
+  [MODELS.GROQ_GPT_OSS_20B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_GPT_OSS_120B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_QWEN_27B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_ALLAM_7B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_PROMPT_GUARD_22M]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_PROMPT_GUARD_86M]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
+  [MODELS.GROQ_SAFEGUARD_20B]: {
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+  },
 } as const;
 
 export const MAX_OUTPUT_TOKENS = 8192 as const;
+export const FAST_MODE_MAX_OUTPUT_TOKENS = 1024 as const;
 export const IMPLICIT_CACHE_MIN_TOKENS = 4096 as const;
 
 export function estimateTokenCostUsd(

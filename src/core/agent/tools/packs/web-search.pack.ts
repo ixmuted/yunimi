@@ -1,5 +1,5 @@
 import { FORCED_THINKING_LEVEL, MODELS } from '../../../../config/models.config.js';
-import { GEMINI_SAFETY_SETTINGS } from '../../../../config/safety.config.js';
+import { getSafetySettings } from '../../../../config/safety.config.js';
 import { logger } from '../../../../shared/logger.js';
 import type { ILlmPort, ToolDeclaration } from '../../../ports/llm.port.js';
 import type {
@@ -96,7 +96,7 @@ export class WebSearchCapabilityPack implements ICapabilityPack<WebSearchAction>
         enableUrlContext: false,
         thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: SEARCH_MAX_OUTPUT_TOKENS,
-        safetySettings: GEMINI_SAFETY_SETTINGS,
+        safetySettings: getSafetySettings(ctx.isOwnerGuild),
         signal,
       });
 

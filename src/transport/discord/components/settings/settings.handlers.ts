@@ -132,6 +132,22 @@ export async function handleSettingsButton(
     return;
   }
 
+  if (id === SETTINGS_CUSTOM_IDS.USER_FAST_TOGGLE) {
+    const current = await deps.settingsService.getUserSettings(userId);
+    const nextVal = !(current.fastMode ?? true);
+    await deps.settingsService.updateUserSettings(userId, { fastMode: nextVal });
+    await interaction.update({
+      components: [
+        await renderUserSettingsPage(1, userId, guildId, deps, {
+          statusNote: nextVal
+            ? 'Fast Mode enabled (text-only, personality + last 5 messages).'
+            : 'Fast Mode disabled (full memory, media & tools enabled).',
+        }),
+      ],
+    });
+    return;
+  }
+
   if (id === SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE) {
     const current = await deps.settingsService.getUserSettings(userId);
     const nextVal = !current.memoryEnabled;
@@ -281,6 +297,22 @@ export async function handleSettingsButton(
     });
     await interaction.update({
       components: [await renderServerSettingsPage(1, guildId, channelId, userId, deps)],
+    });
+    return;
+  }
+
+  if (id === SETTINGS_CUSTOM_IDS.SERVER_FAST_TOGGLE) {
+    const current = await deps.settingsService.getGuildSettings(guildId);
+    const nextVal = !(current.fastMode ?? true);
+    await deps.settingsService.updateGuildSettings(guildId, { fastMode: nextVal });
+    await interaction.update({
+      components: [
+        await renderServerSettingsPage(1, guildId, channelId, userId, deps, {
+          statusNote: nextVal
+            ? 'Server Fast Mode enabled (enforced for all members when Server Override is On).'
+            : 'Server Fast Mode disabled (enforced for all members when Server Override is On).',
+        }),
+      ],
     });
     return;
   }

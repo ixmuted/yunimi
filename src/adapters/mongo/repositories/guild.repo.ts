@@ -18,6 +18,7 @@ interface GuildDoc {
   serverMemoryEnabled?: boolean;
   serverChatHistory?: boolean;
   customPersonality?: string | null;
+  fastMode?: boolean;
   updatedAt: Date;
 }
 
@@ -41,6 +42,7 @@ export class MongoGuildRepository implements IGuildRepository {
       serverMemoryEnabled: Boolean(doc.serverMemoryEnabled ?? false),
       serverChatHistory: Boolean(doc.serverChatHistory ?? false),
       customPersonality: doc.customPersonality ?? null,
+      fastMode: doc.fastMode ?? true,
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -64,6 +66,7 @@ export class MongoGuildRepository implements IGuildRepository {
         patch.customPersonality !== undefined
           ? (patch.customPersonality ? patch.customPersonality.trim().slice(0, 500) : null)
           : (existing?.customPersonality ?? null),
+      fastMode: patch.fastMode ?? existing?.fastMode ?? true,
       updatedAt: now,
     };
 
@@ -83,6 +86,7 @@ export class MongoGuildRepository implements IGuildRepository {
             serverMemoryEnabled: merged.serverMemoryEnabled,
             serverChatHistory: Boolean(merged.serverChatHistory),
             customPersonality: merged.customPersonality ?? null,
+            fastMode: merged.fastMode ?? true,
             updatedAt: now,
           },
         },

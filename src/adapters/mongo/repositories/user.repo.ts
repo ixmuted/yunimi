@@ -17,6 +17,7 @@ interface UserDoc {
   memoryShowFooter?: boolean;
   memoryVersion?: number;
   customPersonality?: string | null;
+  fastMode?: boolean;
   updatedAt: Date;
 }
 
@@ -40,6 +41,7 @@ export class MongoUserRepository implements IUserRepository {
       memoryShowFooter: doc.memoryShowFooter ?? true,
       memoryVersion: doc.memoryVersion ?? 0,
       customPersonality: doc.customPersonality ?? null,
+      fastMode: doc.fastMode ?? true,
       updatedAt: doc.updatedAt ?? new Date(),
     };
   }
@@ -63,6 +65,7 @@ export class MongoUserRepository implements IUserRepository {
         patch.customPersonality !== undefined
           ? (patch.customPersonality ? patch.customPersonality.trim().slice(0, 500) : null)
           : (existing?.customPersonality ?? null),
+      fastMode: patch.fastMode ?? existing?.fastMode ?? true,
       updatedAt: now,
     };
 
@@ -82,6 +85,7 @@ export class MongoUserRepository implements IUserRepository {
             memoryShowFooter: merged.memoryShowFooter,
             memoryVersion: merged.memoryVersion,
             customPersonality: merged.customPersonality ?? null,
+            fastMode: merged.fastMode ?? true,
             updatedAt: now,
           },
         },

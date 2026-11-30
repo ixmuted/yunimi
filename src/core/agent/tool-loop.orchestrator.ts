@@ -5,7 +5,7 @@ import {
   MODELS,
   type ModelId,
 } from '../../config/models.config.js';
-import { GEMINI_SAFETY_SETTINGS } from '../../config/safety.config.js';
+import { getSafetySettings } from '../../config/safety.config.js';
 import { toSafeUserError } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import type {
@@ -99,7 +99,7 @@ export class ToolLoopOrchestrator {
         fileSearchStoreName: params.fileSearchStoreName,
         thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
-        safetySettings: GEMINI_SAFETY_SETTINGS,
+        safetySettings: getSafetySettings(ctx.isOwnerGuild),
         signal: params.signal,
       };
 

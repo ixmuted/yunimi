@@ -21,6 +21,7 @@ export interface UserSettings {
   memoryShowFooter: boolean;
   memoryVersion: number;
   customPersonality?: string | null;
+  fastMode?: boolean;
   updatedAt: Date;
 }
 
@@ -36,6 +37,7 @@ export type UserSettingsPatch = Partial<
     | 'memoryShowFooter'
     | 'memoryVersion'
     | 'customPersonality'
+    | 'fastMode'
   >
 >;
 
@@ -51,6 +53,7 @@ export interface GuildSettings {
   serverMemoryEnabled: boolean;
   serverChatHistory?: boolean;
   customPersonality?: string | null;
+  fastMode?: boolean;
   updatedAt: Date;
 }
 
@@ -66,6 +69,7 @@ export type GuildSettingsPatch = Partial<
     | 'serverMemoryEnabled'
     | 'serverChatHistory'
     | 'customPersonality'
+    | 'fastMode'
   >
 >;
 

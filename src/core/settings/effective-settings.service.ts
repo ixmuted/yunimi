@@ -27,6 +27,7 @@ export interface EffectiveSettings {
   serverMemoryEnabled: boolean;
   serverChatHistory: boolean;
   customPersonality: string | null;
+  fastMode: boolean;
 }
 
 const defaultUserSettings = (userId: string): UserSettings => ({
@@ -41,6 +42,7 @@ const defaultUserSettings = (userId: string): UserSettings => ({
   memoryShowFooter: true,
   memoryVersion: 0,
   customPersonality: null,
+  fastMode: true,
   updatedAt: new Date(0),
 });
 
@@ -56,6 +58,7 @@ const defaultGuildSettings = (guildId: string): GuildSettings => ({
   serverMemoryEnabled: false,
   serverChatHistory: false,
   customPersonality: null,
+  fastMode: true,
   updatedAt: new Date(0),
 });
 
@@ -142,6 +145,9 @@ export class EffectiveSettingsService {
       serverOverride && guild ? guild.responseFormat : user.responseFormat;
     const memoryAllowed = guild ? guild.memoryAllowed : true;
     const logicalServerMemory = Boolean(guild?.serverMemoryEnabled);
+    const userFastMode = user.fastMode ?? true;
+    const guildFastMode = guild ? (guild.fastMode ?? true) : true;
+    const fastMode = guild?.serverOverride ? guildFastMode : userFastMode;
 
     return {
       userId,
@@ -162,6 +168,7 @@ export class EffectiveSettingsService {
         serverOverride && guild?.customPersonality
           ? guild.customPersonality
           : (user.customPersonality ?? guild?.customPersonality ?? null),
+      fastMode,
     };
   }
 

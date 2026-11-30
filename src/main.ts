@@ -7,17 +7,21 @@ import { GeminiFilesAdapter } from './adapters/gemini/files.adapter.js';
 import { getGeminiKeyPool } from './adapters/gemini/gemini.client.js';
 import { GeminiInteractionsAdapter } from './adapters/gemini/interactions.adapter.js';
 import { GeminiMemoryExtractorAdapter } from './adapters/gemini/memory-extractor.adapter.js';
+import { GroqAdapter } from './adapters/groq/groq.adapter.js';
 import { ensureMongoIndexes } from './adapters/mongo/index-manager.js';
 import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { createMemorySystem } from './bootstrap/memory.factory.js';
 import { createRepositories } from './bootstrap/repositories.factory.js';
 import { createToolSystem } from './bootstrap/tools.factory.js';
-import { loadEnv, parseOwnerGuildIds } from './config/env.schema.js';
+import { loadEnv, parseGroqApiKeys, parseOwnerGuildIds } from './config/env.schema.js';
 import {
   DEFAULT_CHAT_FALLBACK_CHAIN,
+  DEFAULT_GROQ_FAST_CHAIN,
   DISABLED_CHAT_MODELS,
   MODELS,
+  isGroqModel,
   type ChatModelId,
+  type GroqModelId,
 } from './config/models.config.js';
 import { ToolLoopOrchestrator } from './core/agent/tool-loop.orchestrator.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
@@ -61,6 +65,7 @@ const NORMAL_SERVER_TOOLS_SECTION = [
 async function loadSystemPrompts(): Promise<{
   ownerSystemPrompt: string;
   normalSystemPrompt: string;
+  fastSystemPrompt: string;
 }> {
   const v2Path = resolve(__dirname, '../prompts/system/v1-core.md');
   const ownerSystemPrompt = await readFile(v2Path, 'utf8');
@@ -70,7 +75,25 @@ async function loadSystemPrompts(): Promise<{
     idx >= 0
       ? `${ownerSystemPrompt.slice(0, idx)}${NORMAL_SERVER_TOOLS_SECTION}`
       : ownerSystemPrompt;
-  return { ownerSystemPrompt, normalSystemPrompt };
+  const memMarker = 'MEMORY, PRIVACY LATTICE';
+  const memIdx = ownerSystemPrompt.indexOf(memMarker);
+  const fastSystemPrompt =
+    memIdx >= 0
+      ? ownerSystemPrompt.slice(0, memIdx).trimEnd()
+      : idx >= 0
+        ? ownerSystemPrompt.slice(0, idx).trimEnd()
+        : ownerSystemPrompt;
+  return { ownerSystemPrompt, normalSystemPrompt, fastSystemPrompt };
+}
+
+function buildGroqFastChain(models: readonly string[]): GroqModelId[] {
+  const chain: GroqModelId[] = [];
+  for (const m of models) {
+    if (isGroqModel(m) && !chain.includes(m as GroqModelId)) {
+      chain.push(m as GroqModelId);
+    }
+  }
+  return chain.length > 0 ? chain : [...DEFAULT_GROQ_FAST_CHAIN];
 }
 
 function buildChatFallbackChain(
@@ -103,7 +126,7 @@ async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
   const env = loadEnv();
   const ownerGuildIds = parseOwnerGuildIds(env.OWNER_GUILD_ID);
-  const { ownerSystemPrompt, normalSystemPrompt } = await loadSystemPrompts();
+  const { ownerSystemPrompt, normalSystemPrompt, fastSystemPrompt } = await loadSystemPrompts();
 
   // 1. Boot Singletons (Mongo + 3-Tier Multi-Key Gemini Pool + Discord Client)
   const mongo = new MongoConnection(env.MONGO_URI, env.MONGO_DB_NAME);
@@ -129,6 +152,13 @@ async function bootstrap(): Promise<void> {
   const chatChain = buildChatFallbackChain(env.PRIMARY_CHAT_MODEL, env.CHAT_FALLBACK_MODELS);
   const activePrimaryChatModel = chatChain[0] ?? MODELS.GEMMA_31B;
   const llmAdapter = new GeminiInteractionsAdapter(geminiKeyPool, chatChain);
+  const groqApiKeys = parseGroqApiKeys(env);
+  const groqFastChain = buildGroqFastChain(env.GROQ_FAST_MODELS);
+  const fastLlmAdapter = new GroqAdapter({
+    apiKeys: groqApiKeys,
+    models: groqFastChain,
+    fallbackLlm: llmAdapter,
+  });
   const decisionAdapter = new GeminiDecisionsAdapter(geminiKeyPool);
   const filesAdapter = new GeminiFilesAdapter(primaryGeminiClient);
   const embeddingAdapter = new GeminiEmbeddingAdapter(geminiKeyPool);
@@ -164,6 +194,8 @@ async function bootstrap(): Promise<void> {
   const orchestrator = new MessageOrchestrator({
     systemPrompt: ownerSystemPrompt,
     normalSystemPrompt,
+    fastSystemPrompt,
+    fastLlm: fastLlmAdapter,
     primaryChatModel: activePrimaryChatModel,
     ownerGuildId: ownerGuildIds,
     enableGoogleSearch: env.ENABLE_GOOGLE_SEARCH,

@@ -92,6 +92,7 @@ export async function renderUserSettingsPage(
 
   const crossOn = Boolean(user.crossContextEnabled);
   const lockedByServer = Boolean(guild?.serverOverride && !crossOn);
+  const fastModeLockedByServer = Boolean(guild?.serverOverride);
 
   const container = new ContainerBuilder()
     .setAccentColor(YUNIMI_ACCENT_COLOR)
@@ -136,6 +137,16 @@ export async function renderUserSettingsPage(
             ),
           )
           .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_CONT_TOGGLE, user.continuousReply)),
+      )
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              `**Fast Mode**${fastModeLockedByServer ? ' *(server override active)*' : ''}\nQuick text-only replies (personality + last 5 msgs, no memory or tools).`,
+            ),
+          )
+          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_FAST_TOGGLE, user.fastMode ?? true)),
       )
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
@@ -284,11 +295,23 @@ export async function renderServerSettingsPage(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Server Override**\nApply this server’s style & persona to members (unless they enable Cross-Context).',
+              '**Server Override**\nApply this server’s style, persona & fast mode to members (style/persona respect Cross-Context; fast mode always follows server).',
             ),
           )
           .setButtonAccessory(
             toggleBtn(SETTINGS_CUSTOM_IDS.SERVER_OVERRIDE_TOGGLE, guild.serverOverride),
+          ),
+      )
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Fast Mode**\nQuick text-only replies (personality + last 5 msgs, no memory or tools). Enforced for all members when Server Override is On.',
+            ),
+          )
+          .setButtonAccessory(
+            toggleBtn(SETTINGS_CUSTOM_IDS.SERVER_FAST_TOGGLE, guild.fastMode ?? true),
           ),
       )
       .addSeparatorComponents(divider())

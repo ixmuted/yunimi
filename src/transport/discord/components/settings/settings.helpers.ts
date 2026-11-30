@@ -35,6 +35,7 @@ export const SETTINGS_CUSTOM_IDS = {
   USER_FMT_TEXT: 'yunimi:u:fmt_text',
   USER_FMT_V2: 'yunimi:u:fmt_v2',
   USER_CONT_TOGGLE: 'yunimi:u:cont_toggle',
+  USER_FAST_TOGGLE: 'yunimi:u:fast_toggle',
   USER_CROSS_TOGGLE: 'yunimi:u:cross_toggle',
   USER_MEM_TOGGLE: 'yunimi:u:mem_toggle',
   USER_MEM_VIEW: 'yunimi:u:mem_view',
@@ -44,6 +45,7 @@ export const SETTINGS_CUSTOM_IDS = {
 
   // Server actions
   SERVER_OVERRIDE_TOGGLE: 'yunimi:s:override_toggle',
+  SERVER_FAST_TOGGLE: 'yunimi:s:fast_toggle',
   SERVER_PERS_OPEN: 'yunimi:s:pers_open',
   SERVER_PERS_MODAL: 'yunimi:s:pers_modal',
   SERVER_PERS_INPUT: 'yunimi:s:pers_input',

@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { LIMITS } from '../../config/limits.config.js';
-import { MODELS, type ModelId } from '../../config/models.config.js';
+import {
+  FAST_MODE_MAX_OUTPUT_TOKENS,
+  FORCED_THINKING_LEVEL,
+  MODELS,
+  type ModelId,
+} from '../../config/models.config.js';
+import { getSafetySettings } from '../../config/safety.config.js';
 import {
   RateLimitError,
   isSafetyError,
@@ -24,6 +30,7 @@ import type { PostReplyQueue } from '../memory/post-reply-queue.js';
 import type { MemorySessionBatcher } from '../memory/session-batcher.js';
 import type { DiscordPermName } from '../ports/discord-actions.port.js';
 import type { IFileSearchPort } from '../ports/files.port.js';
+import type { ILlmPort, LlmTurnMessage, LlmUsage } from '../ports/llm.port.js';
 import type { MemoryContext } from '../ports/memory.port.js';
 import type {
   ConversationMessage,
@@ -45,6 +52,8 @@ const EMPTY_PERMS: ReadonlySet<DiscordPermName> = new Set();
 export interface MessageOrchestratorDeps {
   systemPrompt: string;
   normalSystemPrompt?: string;
+  fastSystemPrompt?: string;
+  fastLlm?: ILlmPort;
   primaryChatModel?: ModelId;
   ownerGuildId: string | ReadonlySet<string>;
   enableGoogleSearch: boolean;
@@ -149,6 +158,11 @@ export class MessageOrchestrator {
         return;
       }
       throw err;
+    }
+
+    if (effective.fastMode && this.deps.fastLlm) {
+      await this.handleFastModeTurn(message, effective, this.deps.fastLlm);
+      return;
     }
 
     // Run Decision 1 triage BEFORE consuming daily quota or starting typing indicators
@@ -481,6 +495,177 @@ export class MessageOrchestrator {
       logger.error(
         { err, messageId: message.messageId, guildId: message.guildId },
         'Failed to process message turn',
+      );
+      await streamHandle.fail(
+        toSafeUserError(err, 'Something went wrong on my end — try again in a moment.'),
+      );
+    } finally {
+      streamHandle.stopTyping();
+    }
+  }
+
+  private async handleFastModeTurn(
+    message: NormalizedMessage,
+    effective: Awaited<ReturnType<EffectiveSettingsService['resolveEffectiveSettings']>>,
+    fastLlm: ILlmPort,
+  ): Promise<void> {
+    const quota = await this.deps.quotaService.checkAndConsume(
+      message.authorId,
+      message.guildId,
+      effective.dailyGuildLimit,
+    );
+
+    if (!quota.allowed) {
+      if (quota.shouldNotify) {
+        const scopeLabel = quota.exceededScope === 'guild' ? "This server's" : 'Your';
+        const limit =
+          quota.exceededScope === 'guild'
+            ? (quota.guildLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES)
+            : quota.userLimit;
+        await this.deps.transport.sendNotice(
+          message.channelId,
+          message.messageId,
+          `${scopeLabel} daily limit of ${limit.toLocaleString('en-US')} messages has been reached. Resets at 00:00 UTC (in ${quota.resetCountdown}).`,
+          true,
+        );
+      }
+      return;
+    }
+
+    const convKey = buildConversationKey(
+      message.guildId,
+      message.channelId,
+      message.authorId,
+      false,
+      false,
+    );
+
+    const streamHandle = await this.deps.transport.startStreamReply(
+      message,
+      effective.responseFormat,
+    );
+
+    try {
+      const recentMessages = await this.deps.conversationRepo
+        .getRecent(convKey, LIMITS.CONTEXT.FAST_MODE_RECENT_MESSAGES)
+        .catch(() => [] as ConversationMessage[]);
+
+      const basePrompt = this.deps.fastSystemPrompt ?? this.deps.systemPrompt;
+      const systemInstruction = effective.customPersonality
+        ? `${basePrompt}\n\n[Custom Persona Override]\n${effective.customPersonality}`
+        : basePrompt;
+
+      const turns: LlmTurnMessage[] = recentMessages.map((m) => ({
+        role: m.role,
+        parts: [
+          {
+            type: 'text',
+            text: m.role === 'user' && m.authorName ? `[${m.authorName}]: ${m.content}` : m.content,
+          },
+        ],
+      }));
+
+      const currentParts: string[] = [];
+      if (message.replyContext?.content) {
+        currentParts.push(
+          `[Replying to ${message.replyContext.authorName}: "${truncateText(message.replyContext.content, 240)}"]`,
+        );
+      }
+      const userBody = message.cleanContent.trim() || '[Empty message]';
+      currentParts.push(`[${message.authorName} (@${message.authorUsername})]: ${userBody}`);
+      turns.push({
+        role: 'user',
+        parts: [{ type: 'text', text: currentParts.join('\n') }],
+      });
+
+      let postReplyWork: (() => Promise<void>) | null = null;
+
+      await this.deps.rateLimiter.withLlmSlot(async () => {
+        let accumulatedText = '';
+        let modelUsed: ModelId = MODELS.GROQ_GPT_OSS_20B;
+        let usage: LlmUsage = {
+          inputTokens: 0,
+          cachedTokens: 0,
+          thoughtTokens: 0,
+          outputTokens: 0,
+        };
+
+        for await (const event of fastLlm.streamInteraction({
+          systemInstruction,
+          input: turns,
+          statelessFallbackInput: turns,
+          thinkingLevel: FORCED_THINKING_LEVEL,
+          maxOutputTokens: FAST_MODE_MAX_OUTPUT_TOKENS,
+          safetySettings: getSafetySettings(message.isOwnerGuild),
+        })) {
+          if (event.type === 'text_delta') {
+            accumulatedText += event.text;
+            await streamHandle.update(accumulatedText);
+          } else if (event.type === 'completed') {
+            if (!accumulatedText && event.result.text) {
+              accumulatedText = event.result.text;
+            }
+            modelUsed = event.result.modelUsed;
+            usage = event.result.usage;
+          } else if (event.type === 'error') {
+            throw new Error(event.message || 'Fast mode stream error');
+          }
+        }
+
+        const finalOutput = accumulatedText.trim() || 'Done.';
+        await streamHandle.finalize(finalOutput, {
+          format: effective.responseFormat,
+          citations: [],
+          sideEffects: createEmptySideEffects(),
+        });
+
+        postReplyWork = async () => {
+          const now = new Date();
+          const userRecord: ConversationMessage = {
+            role: 'user',
+            content: truncateText(userBody, LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE),
+            authorId: message.authorId,
+            authorName: message.authorName,
+            messageId: message.messageId,
+            timestamp: new Date(message.timestampIso),
+          };
+          const modelRecord: ConversationMessage = {
+            role: 'model',
+            content: truncateText(finalOutput, LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE),
+            timestamp: now,
+          };
+
+          await this.deps.conversationRepo.append(
+            convKey,
+            [userRecord, modelRecord],
+            LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+          );
+
+          this.deps.budgetGuard.recordUsage({
+            model: modelUsed,
+            userId: message.authorId,
+            guildId: message.guildId,
+            usage,
+            decisionTokens: 0,
+          });
+        };
+      });
+
+      if (postReplyWork) {
+        if (this.deps.postReplyQueue) {
+          this.deps.postReplyQueue.enqueue(`post-reply:${message.messageId}`, postReplyWork);
+        } else {
+          await (postReplyWork as () => Promise<void>)();
+        }
+      }
+    } catch (err) {
+      if (isSafetyError(err)) {
+        await streamHandle.fail("I can't help with that request.");
+        return;
+      }
+      logger.error(
+        { err, messageId: message.messageId, guildId: message.guildId },
+        'Failed to process fast-mode message turn',
       );
       await streamHandle.fail(
         toSafeUserError(err, 'Something went wrong on my end — try again in a moment.'),
