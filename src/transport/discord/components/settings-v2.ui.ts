@@ -479,7 +479,7 @@ export async function renderServerSettingsPage(
         new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
           new ChannelSelectMenuBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_ALLOWED_CH)
-            .setPlaceholder('Restrict allowed channels (clear = all channels)')
+            .setPlaceholder('Allowed channels')
             .setMinValues(0)
             .setMaxValues(10)
             .addChannelTypes(ChannelType.GuildText, ChannelType.PublicThread),
