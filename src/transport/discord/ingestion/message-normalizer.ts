@@ -129,6 +129,37 @@ export class DiscordMessageNormalizer {
         hasTextFromReplyOrForward,
       );
 
+    if (isTextOnlyMediaBlocked) {
+      const authorName =
+        message.member?.displayName ??
+        message.author.displayName ??
+        message.author.username;
+      return {
+        isTextOnlyMediaBlocked: true,
+        normalized: {
+          messageId: message.id,
+          channelId: message.channelId,
+          guildId: message.guildId,
+          isDm: !message.guildId,
+          isOwnerGuild: false,
+          authorId: message.author.id,
+          authorName,
+          authorUsername: message.author.username,
+          timestampIso: message.createdAt.toISOString(),
+          content: '',
+          cleanContent: '',
+          mentionedUserIds: [],
+          liveRoles: [],
+          forwards: [],
+          media: [],
+          skippedMediaCount: 0,
+          mediaWarnings: [],
+          detectedUrls: [],
+          isDirectMention,
+        },
+      };
+    }
+
     const mediaResult = await collectOwnerServerMedia({
       message,
       capability,

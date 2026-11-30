@@ -126,10 +126,26 @@ class SettingsPanelAutoDeleter {
     timer.unref();
     this.timers.set(panelKey, timer);
   }
+
+  clearAll(): void {
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
+  }
 }
 
 const panelAutoDeleter = new SettingsPanelAutoDeleter();
 const downloadCooldowns = new LruCache<string, number>(1_000, EXPORT_COOLDOWN_MS);
+
+export function sweepSettingsUiCaches(): number {
+  return downloadCooldowns.sweepExpired();
+}
+
+export function clearSettingsUiTimers(): void {
+  panelAutoDeleter.clearAll();
+  downloadCooldowns.clear();
+}
 
 function formatHistoryExport(title: string, messages: readonly ConversationMessage[]): Buffer {
   const header = `Yunimi History — ${title}\nExported: ${new Date().toISOString()}\nMessages: ${messages.length}\n${'='.repeat(50)}\n\n`;

@@ -50,66 +50,88 @@ export class MemoryCapabilityPack implements ICapabilityPack<MemoryAction> {
     private readonly guildMemoryService: GuildMemoryService,
   ) {}
 
-  isVisible(ctx: ToolExecutionContext): boolean {
-    return ctx.features.userMemoryEnabled || ctx.features.serverMemoryEnabled;
-  }
-
-  buildDeclaration(ctx: ToolExecutionContext): ToolDeclaration {
+  private getAvailableActions(ctx: ToolExecutionContext): MemoryAction[] {
     const actions: MemoryAction[] = [];
     if (ctx.features.userMemoryEnabled && !ctx.urlContextActive) {
       actions.push('search', 'save', 'forget');
     }
-    if (ctx.features.serverMemoryEnabled && !ctx.isDm && ctx.guildId) {
+    if (ctx.features.serverMemoryEnabled && !ctx.isDm && Boolean(ctx.guildId)) {
       actions.push('social');
     }
+    return actions;
+  }
+
+  isVisible(ctx: ToolExecutionContext): boolean {
+    return this.getAvailableActions(ctx).length > 0;
+  }
+
+  buildDeclaration(ctx: ToolExecutionContext): ToolDeclaration {
+    const actions = this.getAvailableActions(ctx);
+    const hasUser = actions.includes('search');
+    const hasServer = actions.includes('social');
+
+    const properties: Record<string, unknown> = {
+      action: {
+        type: 'string',
+        enum: actions,
+        description: 'Memory operation',
+      },
+    };
+
+    if (hasUser) {
+      properties['query'] = {
+        type: 'string',
+        description: 'Search query (search) or topic to forget (forget)',
+      };
+      properties['fact_id'] = {
+        type: 'string',
+        description: 'Exact fact ID (optional for forget)',
+      };
+      properties['fact'] = {
+        type: 'string',
+        description: 'Concise fact to remember (save)',
+      };
+      properties['kind'] = {
+        type: 'string',
+        enum: [
+          'identity',
+          'preference',
+          'project',
+          'relationship',
+          'event',
+          'skill',
+          'constraint',
+          'other',
+        ],
+        description: 'Fact category (save)',
+      };
+      properties['scope'] = {
+        type: 'string',
+        enum: ['global', 'this_context'],
+        description: 'Visibility scope (save)',
+      };
+    }
+
+    if (hasServer) {
+      properties['target_id'] = {
+        type: 'string',
+        description: 'Target user ID (social)',
+      };
+    }
+
+    const description =
+      hasUser && hasServer
+        ? 'Long-term user memory and public server social context.'
+        : hasUser
+          ? 'Long-term personal user memory (search, save, forget).'
+          : 'Public server member and relationship social context.';
 
     return {
       name: this.name,
-      description: 'Long-term user/server memory and social context.',
+      description,
       parameters: {
         type: 'object',
-        properties: {
-          action: {
-            type: 'string',
-            enum: actions.length > 0 ? actions : ['save'],
-            description: 'Memory operation',
-          },
-          query: {
-            type: 'string',
-            description: 'Search query (search) or topic to forget (forget)',
-          },
-          fact_id: {
-            type: 'string',
-            description: 'Exact fact ID (optional for forget)',
-          },
-          fact: {
-            type: 'string',
-            description: 'Concise fact to remember (save)',
-          },
-          kind: {
-            type: 'string',
-            enum: [
-              'identity',
-              'preference',
-              'project',
-              'relationship',
-              'event',
-              'skill',
-              'constraint',
-              'other',
-            ],
-            description: 'Fact category (save)',
-          },
-          scope: {
-            type: 'string',
-            enum: ['global', 'this_context'],
-            description: 'Visibility scope (save)',
-          },
-          target_id: {
-            type: 'string',
-            description: 'Target user ID (social)',
-          },
-        },
+        properties,
         required: ['action'],
       },
     };

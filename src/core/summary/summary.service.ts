@@ -38,6 +38,7 @@ const HTTP_URL_RE = /^https?:\/\/[^\s<>()]+$/i;
 
 const MAX_CHAT_MESSAGES = 100;
 const LINK_CONTEXT_RADIUS = 50;
+const INLINE_TRANSCRIPT_MAX_CHARS = 24_000;
 
 export function parseDiscordMessageLink(raw: string): ParsedDiscordMessageLink | null {
   const m = raw.trim().match(DISCORD_MSG_LINK_RE);
@@ -288,12 +289,14 @@ export class SummaryService {
     parts.push({ type: 'text', text: prompt });
 
     try {
+      // Always prefer Gemini primary for URL/YouTube summaries so url_context + google_search
+      // run together (and if it falls back to Gemma 4, 0 custom tools allow google_search grounding).
       const res = await this.llm.createInteraction({
-        model: this.model,
+        model: MODELS.PRIMARY,
         systemInstruction: buildSystemInstruction(opts.mode),
         input: [{ role: 'user', parts }],
         enableUrlContext: true,
-        enableGoogleSearch: false,
+        enableGoogleSearch: true,
         thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: 1_200,
         safetySettings: GEMINI_SAFETY_SETTINGS,
@@ -324,10 +327,14 @@ export class SummaryService {
     mode: SummaryMode,
   ): Promise<Pick<SummaryResult, 'ok' | 'summary' | 'uploadedAsTxtFile' | 'citations' | 'error'>> {
     let uploaded: UploadedFileRef | null = null;
-    try {
-      uploaded = await this.files.uploadTextBuffer(transcript, fileName);
-    } catch (err) {
-      logger.warn({ err, fileName }, 'Gemini Files .txt upload failed; falling back to inline text');
+    // Inline compact transcripts directly to save 2 Files API round-trips (upload + delete)
+    // and ensure Gemma 4 fallback can also read the transcript.
+    if (transcript.length > INLINE_TRANSCRIPT_MAX_CHARS) {
+      try {
+        uploaded = await this.files.uploadTextBuffer(transcript, fileName);
+      } catch (err) {
+        logger.warn({ err, fileName }, 'Gemini Files .txt upload failed; falling back to inline text');
+      }
     }
 
     try {

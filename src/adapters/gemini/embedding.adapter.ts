@@ -36,6 +36,18 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
     this.maxConcurrent = maxConcurrent;
   }
 
+  sweepCache(): number {
+    return this.recentQueries.sweepExpired();
+  }
+
+  clearCache(): void {
+    this.recentQueries.clear();
+  }
+
+  getCacheSize(): number {
+    return this.recentQueries.size;
+  }
+
   private async acquireSlot(timeoutMs?: number): Promise<boolean> {
     if (this.activeCalls < this.maxConcurrent) {
       this.activeCalls += 1;

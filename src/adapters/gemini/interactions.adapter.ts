@@ -420,7 +420,7 @@ export function buildModelAwareInteractionPayload(
 ): Record<string, unknown> {
   const gemma = isGemmaModel(targetModel);
   const toolsList: Record<string, unknown>[] = [];
-  const hasCustomTools = Boolean(params.tools && params.tools.length > 0);
+  let customToolsAdded = 0;
 
   if (params.tools && params.tools.length > 0) {
     const allTools = params.tools as ToolDeclaration[];
@@ -438,6 +438,7 @@ export function buildModelAwareInteractionPayload(
           description: tool.description,
           parameters: sanitizeToolParameters(tool.parameters),
         });
+        customToolsAdded += 1;
       }
     } else {
       const hasDeferred = allTools.some((t) => t.deferLoading === true);
@@ -458,6 +459,7 @@ export function buildModelAwareInteractionPayload(
           }
         }
         toolsList.push(fnDecl);
+        customToolsAdded += 1;
       }
     }
   }
@@ -465,7 +467,9 @@ export function buildModelAwareInteractionPayload(
   if (!gemma && params.enableUrlContext) {
     toolsList.push({ type: 'url_context' });
   }
-  if (params.enableGoogleSearch && (!gemma || !hasCustomTools)) {
+  // Gemini 4 supports combining google_search with custom tools; Gemma 4 only supports
+  // google_search when no custom function declarations are attached to the same request.
+  if (params.enableGoogleSearch && (!gemma || customToolsAdded === 0)) {
     toolsList.push({ type: 'google_search' });
   }
   if (!gemma && params.fileSearchStoreName) {

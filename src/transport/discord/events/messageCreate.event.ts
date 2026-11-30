@@ -73,13 +73,8 @@ async function handleIncomingMessage(
       refMsg,
     );
 
+    // Non-owner servers are text-only: silently ignore media-only messages with zero reply/API calls
     if (isTextOnlyMediaBlocked) {
-      await deps.presenter.sendNotice(
-        message.channelId,
-        message.id,
-        'Images, videos, audio, and files are only supported on the Owner Server. Send a text message here and I can help right away.',
-        false,
-      );
       return;
     }
 

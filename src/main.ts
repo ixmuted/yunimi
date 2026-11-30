@@ -62,6 +62,10 @@ import { createDiscordClient } from './transport/discord/client.factory.js';
 import { registerInteractionCreateEvent } from './transport/discord/events/interactionCreate.event.js';
 import { registerMessageCreateEvent } from './transport/discord/events/messageCreate.event.js';
 import { registerGuildCreateEvent } from './transport/discord/events/guildCreate.event.js';
+import {
+  clearSettingsUiTimers,
+  sweepSettingsUiCaches,
+} from './transport/discord/components/settings-v2.ui.js';
 import { registerReadyEvent } from './transport/discord/events/ready.event.js';
 import { GuildCapabilityGate } from './transport/discord/ingestion/guild-capability.gate.js';
 import { DiscordMessageNormalizer } from './transport/discord/ingestion/message-normalizer.js';
@@ -281,6 +285,9 @@ async function bootstrap(): Promise<void> {
     sweepToolRateLimits: () => toolRegistry.pruneRateLimits(),
     sweepLastBotMessages: () => presenter.sweepLastBotMessages(),
     pruneKeyPoolBuckets: () => geminiKeyPool.pruneStaleBuckets(),
+    sweepEmbeddingCache: () => embeddingAdapter.sweepCache(),
+    sweepSettingsUi: () => sweepSettingsUiCaches(),
+    sweepBoundInteractions: () => presenter.sweepBoundInteractions(),
   });
   cleanerJob.start();
 
@@ -290,12 +297,14 @@ async function bootstrap(): Promise<void> {
     flushNonEssentialCaches: () => {
       filesAdapter.clearCache();
       idempotencyRepo.clearCache();
+      embeddingAdapter.clearCache();
       presenter.sweepLastBotMessages();
       toolRegistry.pruneRateLimits();
     },
     flushAllOptionalCaches: () => {
       filesAdapter.clearCache();
       idempotencyRepo.clearCache();
+      embeddingAdapter.clearCache();
       settingsService.clearCaches();
       presenter.clearLastBotMessages();
       toolRegistry.clearRateLimits();
@@ -348,6 +357,7 @@ async function bootstrap(): Promise<void> {
             settingsCache: settingsService.cacheSize,
             quotaCache: quotaService.cacheSize,
             filesUriCache: filesAdapter.getCacheSize(),
+            embeddingQueryCache: embeddingAdapter.getCacheSize(),
             hotIdempotency: idempotencyRepo.getCacheSize(),
             memoryV2Bytes: memoryCaches.totalUsedBytes(),
             toolRateLimitEntries: toolRegistry.getRateLimitEntriesCount(),
@@ -384,6 +394,7 @@ async function bootstrap(): Promise<void> {
     cleanerJob.stop();
     reminderPoller.stop();
     presenter.typingManager.stopAll();
+    clearSettingsUiTimers();
     await sessionBatcher.stop();
     await memoryService.stop();
     await usageFlusher.stop();

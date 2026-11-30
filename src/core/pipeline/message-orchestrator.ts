@@ -240,7 +240,8 @@ export class MessageOrchestrator {
 
         const memoryEnabledGlobal = this.deps.enableMemory !== false;
         const userMemoryOn = memoryEnabledGlobal && effective.memoryEnabled;
-        const serverMemoryOn = memoryEnabledGlobal && effective.serverMemoryEnabled;
+        const serverMemoryOn =
+          memoryEnabledGlobal && Boolean(message.guildId) && effective.serverMemoryEnabled;
 
         const memoryCtx: MemoryContext = message.guildId
           ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
@@ -257,10 +258,10 @@ export class MessageOrchestrator {
                 userMemoryEnabled: userMemoryOn,
               })
             : Promise.resolve(undefined),
-          this.deps.guildMemoryService && message.guildId
+          this.deps.guildMemoryService && message.guildId && serverMemoryOn
             ? this.deps.guildMemoryService.prefetch({
                 ctx: memoryCtx,
-                serverMemoryEnabled: serverMemoryOn,
+                serverMemoryEnabled: true,
                 mentionedUserIds: message.mentionedUserIds,
                 replyToUserId: message.replyContext?.authorId,
                 recentSpeakerIds,

@@ -13,6 +13,9 @@ export interface AppCleanerDeps {
   sweepToolRateLimits?: () => number;
   sweepLastBotMessages?: () => number;
   pruneKeyPoolBuckets?: () => number;
+  sweepEmbeddingCache?: () => number;
+  sweepSettingsUi?: () => number;
+  sweepBoundInteractions?: () => number;
   intervalMs?: number;
 }
 
@@ -28,6 +31,9 @@ export interface AppCleanerSummary {
   prunedToolRateLimits: number;
   prunedLastBotMessages: number;
   prunedKeyPoolBuckets: number;
+  prunedEmbeddingCache: number;
+  prunedSettingsUi: number;
+  prunedBoundInteractions: number;
 }
 
 export class AppCleanerJob {
@@ -72,6 +78,9 @@ export class AppCleanerJob {
       prunedToolRateLimits: this.deps.sweepToolRateLimits?.() ?? 0,
       prunedLastBotMessages: this.deps.sweepLastBotMessages?.() ?? 0,
       prunedKeyPoolBuckets: this.deps.pruneKeyPoolBuckets?.() ?? 0,
+      prunedEmbeddingCache: this.deps.sweepEmbeddingCache?.() ?? 0,
+      prunedSettingsUi: this.deps.sweepSettingsUi?.() ?? 0,
+      prunedBoundInteractions: this.deps.sweepBoundInteractions?.() ?? 0,
     };
 
     if (summary.evictedQueues > 0 || summary.stoppedTyping > 0) {

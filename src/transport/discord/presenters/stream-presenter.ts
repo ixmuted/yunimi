@@ -85,16 +85,31 @@ export class DiscordStreamPresenter implements ITransportPort {
     LIMITS.TOOLS.LAST_BOT_MSG_MAX_ENTRIES,
     LIMITS.TOOLS.LAST_BOT_MSG_TTL_MS,
   );
-  private readonly boundInteractions = new Map<string, ChatInputCommandInteraction>();
+  private readonly boundInteractions = new Map<
+    string,
+    { interaction: ChatInputCommandInteraction; boundAt: number }
+  >();
 
   constructor(private readonly client: Client) {}
 
   bindInteraction(interaction: ChatInputCommandInteraction): void {
-    this.boundInteractions.set(interaction.id, interaction);
+    this.boundInteractions.set(interaction.id, { interaction, boundAt: Date.now() });
   }
 
   unbindInteraction(interactionId: string): void {
     this.boundInteractions.delete(interactionId);
+  }
+
+  sweepBoundInteractions(maxAgeMs = 15 * 60_000): number {
+    const cutoff = Date.now() - maxAgeMs;
+    let removed = 0;
+    for (const [id, entry] of this.boundInteractions.entries()) {
+      if (entry.boundAt <= cutoff) {
+        this.boundInteractions.delete(id);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   getLastBotMessage(channelId: string): LastBotMessageRecord | undefined {
@@ -151,7 +166,7 @@ export class DiscordStreamPresenter implements ITransportPort {
     content: string,
     isError = false,
   ): Promise<void> {
-    const bound = replyToMessageId ? this.boundInteractions.get(replyToMessageId) : undefined;
+    const bound = replyToMessageId ? this.boundInteractions.get(replyToMessageId)?.interaction : undefined;
     if (bound) {
       try {
         if (isError) {
@@ -196,7 +211,7 @@ export class DiscordStreamPresenter implements ITransportPort {
     message: NormalizedMessage,
     initialFormat: ResponseFormat,
   ): Promise<StreamReplyHandle> {
-    const boundInteraction = this.boundInteractions.get(message.messageId);
+    const boundInteraction = this.boundInteractions.get(message.messageId)?.interaction;
     const channel = await this.getSendableChannel(message.channelId);
     const typingKey = `${message.channelId}:${message.messageId}`;
     if (channel && !boundInteraction) {
