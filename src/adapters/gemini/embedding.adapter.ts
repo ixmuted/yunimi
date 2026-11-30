@@ -3,6 +3,7 @@ import { LIMITS } from '../../config/limits.config.js';
 import { MODELS } from '../../config/models.config.js';
 import type { EmbeddingInput, IEmbeddingPort } from '../../core/ports/memory.port.js';
 import { logger } from '../../shared/logger.js';
+import { LruCache } from '../../shared/lru-cache.js';
 import { GeminiKeyPool } from './key-pool.js';
 
 /**
@@ -18,6 +19,8 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
   private readonly maxConcurrent: number;
   private activeCalls = 0;
   private readonly waiters: Array<() => void> = [];
+  private readonly inflightQueries = new Map<string, Promise<Float32Array | null>>();
+  private readonly recentQueries = new LruCache<string, Float32Array>(128, 60_000);
 
   constructor(
     clientOrPool: GoogleGenAI | GeminiKeyPool,
@@ -74,6 +77,21 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
     const trimmed = text.trim();
     if (!trimmed) return null;
 
+    const cacheKey = trimmed.toLowerCase().slice(0, 256);
+    const cached = this.recentQueries.get(cacheKey);
+    if (cached) return cached;
+
+    const existingInflight = this.inflightQueries.get(cacheKey);
+    if (existingInflight) return existingInflight;
+
+    const promise = this.runEmbedQuery(trimmed, cacheKey).finally(() => {
+      this.inflightQueries.delete(cacheKey);
+    });
+    this.inflightQueries.set(cacheKey, promise);
+    return promise;
+  }
+
+  private async runEmbedQuery(trimmed: string, cacheKey: string): Promise<Float32Array | null> {
     const acquired = await this.acquireSlot(LIMITS.MEMORY_V2.PREFETCH_TIMEOUT_MS);
     if (!acquired) {
       logger.debug('embedQuery fast-failed on concurrency semaphore; falling back to lexical');
@@ -95,7 +113,9 @@ export class GeminiEmbeddingAdapter implements IEmbeddingPort {
       );
       const values = res.embeddings?.[0]?.values;
       if (!values || values.length !== this.dimensions) return null;
-      return new Float32Array(values);
+      const vec = new Float32Array(values);
+      this.recentQueries.set(cacheKey, vec);
+      return vec;
     } catch (err) {
       logger.debug({ err }, 'embedQuery failed; caller will use lexical fallback');
       return null;

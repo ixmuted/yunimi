@@ -31,13 +31,14 @@ export async function resolveReplyChain(
   message: Message,
   allowMedia: boolean,
   botUserId: string | undefined,
+  prefetchedReference?: Message | null,
 ): Promise<ResolvedReplyChain | null> {
   if (!message.reference?.messageId) return null;
   if (message.reference.type === MessageReferenceType.Forward) return null;
 
   let referenced: Message;
   try {
-    referenced = await message.fetchReference();
+    referenced = prefetchedReference ?? (await message.fetchReference());
   } catch (err) {
     logger.debug(
       { messageId: message.id, referenceId: message.reference.messageId, err },

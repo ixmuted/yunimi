@@ -99,12 +99,13 @@ export class DiscordMessageNormalizer {
     message: Message,
     botUserId: string | undefined,
     isDirectMention: boolean,
+    prefetchedReference?: Message | null,
   ): Promise<{ normalized: NormalizedMessage; isTextOnlyMediaBlocked: boolean }> {
     const capability = this.capabilityGate.evaluate(message.guildId);
     const mentions = resolveMentions(message.content, message, botUserId);
 
     const [replyChain, forwards] = await Promise.all([
-      resolveReplyChain(message, capability.allowMedia, botUserId),
+      resolveReplyChain(message, capability.allowMedia, botUserId, prefetchedReference),
       Promise.resolve(extractForwards(message, capability.allowMedia)),
     ]);
 
