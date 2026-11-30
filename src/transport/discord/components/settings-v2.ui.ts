@@ -196,7 +196,7 @@ export function renderMainSettingsHub(canManageGuild: boolean): ContainerBuilder
       new SectionBuilder()
         .addTextDisplayComponents(
           new TextDisplayBuilder().setContent(
-            '**User Settings**\nReply style, continuous reply, persona, memory, and cross-context.',
+            '**User Settings**\nReply style, continuous reply, persona, and unified memory.',
           ),
         )
         .setButtonAccessory(
@@ -320,30 +320,41 @@ export async function renderUserSettingsPage(
       );
   } else {
     const resetText = formatUtcResetCountdown();
+    const unifiedMemOn = Boolean(user.memoryEnabled || user.crossContextEnabled);
+    const memCtx: MemoryContext = guildId
+      ? { kind: 'guild', userId, guildId }
+      : { kind: 'dm', userId };
+    const histKey = unifiedMemOn ? `user:${userId}` : `dm:${userId}`;
+
+    const [recentHist, profile, facts] = await Promise.all([
+      deps.conversationRepo.getRecent(histKey, 1).catch(() => []),
+      deps.memoryService ? deps.memoryService.getOrLoadProfile(userId).catch(() => null) : Promise.resolve(null),
+      deps.memoryService ? deps.memoryService.listVisibleFacts(memCtx).catch(() => []) : Promise.resolve([]),
+    ]);
+    const hasHistory = recentHist.length > 0;
+    const hasMemory = Boolean(profile?.card || facts.length > 0);
+    const hasAnyData = hasHistory || hasMemory;
+
     container
       .addSectionComponents(
         new SectionBuilder()
           .addTextDisplayComponents(
             new TextDisplayBuilder().setContent(
-              '**Memory**\nRemember your profile, preferences, and facts across sessions.',
+              '**Memory**\nRemember your profile, facts & chat history across servers and DMs (keeps your personal style).',
             ),
           )
-          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE, user.memoryEnabled)),
-      )
-      .addSeparatorComponents(divider())
-      .addSectionComponents(
-        new SectionBuilder()
-          .addTextDisplayComponents(
-            new TextDisplayBuilder().setContent(
-              '**Cross-Context**\nShare your chat history across all servers & DMs (also keeps your personal style).',
-            ),
-          )
-          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_CROSS_TOGGLE, crossOn)),
+          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE, unifiedMemOn)),
       )
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `**Data & Quota**\nToday: **${quota.userUsed.toLocaleString('en-US')} / ${quota.userLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
+          `**Daily Quota**\nToday: **${quota.userUsed.toLocaleString('en-US')} / ${quota.userLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
+        ),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Your Data**\nSaved facts: **${facts.length}**  •  History: **${hasHistory ? 'Available' : 'Empty'}**`,
         ),
       )
       .addActionRowComponents(
@@ -351,11 +362,13 @@ export async function renderUserSettingsPage(
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.USER_MEM_VIEW)
             .setLabel('View Memory')
-            .setStyle(ButtonStyle.Secondary),
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasMemory),
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.USER_DOWNLOAD_HIST)
             .setLabel('Download')
-            .setStyle(ButtonStyle.Secondary),
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasHistory),
           new ButtonBuilder()
             .setCustomId(
               opts.confirmClear
@@ -363,7 +376,8 @@ export async function renderUserSettingsPage(
                 : SETTINGS_CUSTOM_IDS.USER_CLEAR_ASK,
             )
             .setLabel(opts.confirmClear ? 'Confirm Clear All' : 'Clear Data')
-            .setStyle(ButtonStyle.Danger),
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!hasAnyData),
         ),
       );
   }
@@ -462,6 +476,14 @@ export async function renderServerSettingsPage(
       guild.allowedChannels.length > 0
         ? guild.allowedChannels.map((id) => `<#${id}>`).join(', ')
         : 'All channels';
+    const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
+    const [recentHist, guildDoc] = await Promise.all([
+      deps.conversationRepo.getRecent(convKey, 1).catch(() => []),
+      deps.guildMemoryService ? deps.guildMemoryService.getGuildDoc(guildId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const hasHistory = recentHist.length > 0;
+    const hasServerMem = Boolean(guildDoc?.card || (guildDoc?.facts?.length ?? 0) > 0);
+    const hasAnyData = hasHistory || hasServerMem;
 
     container
       .addSectionComponents(
@@ -506,11 +528,13 @@ export async function renderServerSettingsPage(
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_MEM_VIEW)
             .setLabel('View Memory')
-            .setStyle(ButtonStyle.Secondary),
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasServerMem),
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_DOWNLOAD_HIST)
             .setLabel('Download')
-            .setStyle(ButtonStyle.Secondary),
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasHistory),
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_ALL_CH)
             .setLabel('Allow All')
@@ -523,7 +547,8 @@ export async function renderServerSettingsPage(
                 : SETTINGS_CUSTOM_IDS.SERVER_CLEAR_ASK,
             )
             .setLabel(opts.confirmClear ? 'Confirm Clear' : 'Clear Data')
-            .setStyle(ButtonStyle.Danger),
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!hasAnyData),
         ),
       );
   }
@@ -602,21 +627,20 @@ export async function handleSettingsButton(
 
   if (id === SETTINGS_CUSTOM_IDS.USER_PERS_OPEN) {
     const current = await deps.settingsService.getUserSettings(userId);
+    const input = new TextInputBuilder()
+      .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_INPUT)
+      .setLabel('Tone / style instructions (max 500 chars)')
+      .setStyle(TextInputStyle.Paragraph)
+      .setPlaceholder('e.g. Reply concisely with dry humor and code examples.')
+      .setRequired(false)
+      .setMaxLength(MAX_PERSONALITY_CHARS);
+    if (current.customPersonality && current.customPersonality.trim().length > 0) {
+      input.setValue(current.customPersonality.slice(0, MAX_PERSONALITY_CHARS));
+    }
     const modal = new ModalBuilder()
       .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_MODAL)
       .setTitle('Personal Persona')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_INPUT)
-            .setLabel('Tone / style instructions (max 500 chars)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setValue(current.customPersonality ?? '')
-            .setPlaceholder('e.g. Reply concisely with dry humor and code examples.')
-            .setRequired(false)
-            .setMaxLength(MAX_PERSONALITY_CHARS),
-        ),
-      );
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
     await interaction.showModal(modal);
     return;
   }
@@ -649,7 +673,11 @@ export async function handleSettingsButton(
 
   if (id === SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE) {
     const current = await deps.settingsService.getUserSettings(userId);
-    await deps.settingsService.updateUserSettings(userId, { memoryEnabled: !current.memoryEnabled });
+    const nextVal = !(current.memoryEnabled || current.crossContextEnabled);
+    await deps.settingsService.updateUserSettings(userId, {
+      memoryEnabled: nextVal,
+      crossContextEnabled: nextVal,
+    });
     await interaction.update({ components: [await renderUserSettingsPage(2, userId, guildId, deps)] });
     return;
   }
@@ -798,21 +826,20 @@ export async function handleSettingsButton(
 
   if (id === SETTINGS_CUSTOM_IDS.SERVER_PERS_OPEN) {
     const current = await deps.settingsService.getGuildSettings(guildId);
+    const input = new TextInputBuilder()
+      .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_INPUT)
+      .setLabel('Server tone / style instructions (max 500 chars)')
+      .setStyle(TextInputStyle.Paragraph)
+      .setPlaceholder('e.g. Keep replies upbeat and gaming-themed.')
+      .setRequired(false)
+      .setMaxLength(MAX_PERSONALITY_CHARS);
+    if (current.customPersonality && current.customPersonality.trim().length > 0) {
+      input.setValue(current.customPersonality.slice(0, MAX_PERSONALITY_CHARS));
+    }
     const modal = new ModalBuilder()
       .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_MODAL)
       .setTitle('Server Persona')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_INPUT)
-            .setLabel('Server tone / style instructions (max 500 chars)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setValue(current.customPersonality ?? '')
-            .setPlaceholder('e.g. Keep replies upbeat and gaming-themed.')
-            .setRequired(false)
-            .setMaxLength(MAX_PERSONALITY_CHARS),
-        ),
-      );
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input));
     await interaction.showModal(modal);
     return;
   }
