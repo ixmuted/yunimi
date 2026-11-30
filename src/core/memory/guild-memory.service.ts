@@ -12,7 +12,9 @@ import type {
   MemoryContext,
   SocialEdgeCandidate,
 } from '../ports/memory.port.js';
+import type { MemoryDeadline } from './deadline.js';
 import type { MemoryCacheRegistry } from './memory.caches.js';
+import { memoryMetrics } from './memory-metrics.js';
 import type { ProfileCardService } from './profile-card.service.js';
 import {
   canReadGuildLayer,
@@ -28,6 +30,7 @@ export interface GuildPrefetchInput {
   readonly replyToUserId?: string;
   readonly recentSpeakerIds: readonly string[];
   readonly liveRoles: readonly LiveMemberRoles[];
+  readonly deadline?: MemoryDeadline;
 }
 
 export interface GuildPrefetchResult {
@@ -38,6 +41,10 @@ export interface GuildPrefetchResult {
 }
 
 export class GuildMemoryService {
+  private readonly inflightGuild = new Map<string, Promise<GuildMemoryDoc | null>>();
+  private readonly inflightMembers = new Map<string, Promise<Map<string, GuildMemberProfile>>>();
+  private readonly inflightEdges = new Map<string, Promise<Map<string, GuildSocialEdge>>>();
+
   constructor(
     private readonly guildRepo: IGuildMemoryRepository,
     private readonly socialRepo: ISocialGraphRepository,
@@ -45,6 +52,12 @@ export class GuildMemoryService {
     private readonly caches: MemoryCacheRegistry,
     private readonly profileCards: ProfileCardService,
   ) {}
+
+  warmUpGuild(guildId: string): void {
+    if (!this.caches.guildMemory.has(guildId) && !this.caches.isNegativeMiss(`g:${guildId}`)) {
+      void this.getOrLoadGuildDoc(guildId).catch(() => undefined);
+    }
+  }
 
   async prefetch(input: GuildPrefetchInput): Promise<GuildPrefetchResult> {
     if (input.ctx.kind !== 'guild') {
@@ -87,11 +100,30 @@ export class GuildMemoryService {
     const memberKeys = memberUserIds.map((u) => `${guildId}:${u}`);
     const pairIds = targetIds.map((u) => canonicalPairId(guildId, input.ctx.userId, u).id);
 
-    const [guildDoc, members, edges] = await Promise.all([
+    const t0 = performance.now();
+    const loadAll = Promise.all([
       this.getOrLoadGuildDoc(guildId),
       this.getOrLoadMembers(memberKeys),
       this.getOrLoadEdges(pairIds),
     ]);
+
+    const [guildDoc, members, edges] = input.deadline
+      ? await input.deadline.race(loadAll, () => {
+          memoryMetrics.inc('deadlineHit');
+          const cachedMembers = new Map<string, GuildMemberProfile>();
+          for (const k of memberKeys) {
+            const m = this.caches.guildMember.get(k);
+            if (m) cachedMembers.set(k, m);
+          }
+          const cachedEdges = new Map<string, GuildSocialEdge>();
+          for (const k of pairIds) {
+            const e = this.caches.socialEdge.get(k);
+            if (e) cachedEdges.set(k, e);
+          }
+          return [this.caches.guildMemory.get(guildId) ?? null, cachedMembers, cachedEdges] as const;
+        })
+      : await loadAll;
+    memoryMetrics.recordStage('guild_load', performance.now() - t0);
 
     const liveMap = new Map(input.liveRoles.map((lr) => [lr.userId, lr]));
     const enrichedMembers: GuildMemberProfile[] = memberUserIds
@@ -333,9 +365,28 @@ export class GuildMemoryService {
   private async getOrLoadGuildDoc(guildId: string): Promise<GuildMemoryDoc | null> {
     const cached = this.caches.guildMemory.get(guildId);
     if (cached) return cached;
-    const loaded = await this.guildRepo.getGuildMemory(guildId);
-    if (loaded) this.caches.guildMemory.set(guildId, loaded);
-    return loaded;
+    if (this.caches.isNegativeMiss(`g:${guildId}`)) return null;
+
+    const existing = this.inflightGuild.get(guildId);
+    if (existing) return existing;
+
+    const p = this.guildRepo
+      .getGuildMemory(guildId)
+      .then((loaded) => {
+        if (loaded) {
+          this.caches.clearNegativeMiss(`g:${guildId}`);
+          this.caches.guildMemory.set(guildId, loaded);
+        } else {
+          this.caches.markNegativeMiss(`g:${guildId}`);
+        }
+        return loaded;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.inflightGuild.delete(guildId);
+      });
+    this.inflightGuild.set(guildId, p);
+    return p;
   }
 
   private async getOrLoadMembers(
@@ -347,15 +398,37 @@ export class GuildMemoryService {
     for (const key of memberKeys) {
       const cached = this.caches.guildMember.get(key);
       if (cached) result.set(key, cached);
-      else missing.push(key);
+      else if (!this.caches.isNegativeMiss(`m:${key}`)) missing.push(key);
     }
 
     if (missing.length > 0) {
-      const loaded = await this.guildRepo.findMembersByIds(missing);
-      for (const m of loaded) {
-        this.caches.guildMember.set(m._id, m);
-        result.set(m._id, m);
+      const batchKey = missing.slice().sort().join(',');
+      let p = this.inflightMembers.get(batchKey);
+      if (!p) {
+        p = this.guildRepo
+          .findMembersByIds(missing)
+          .then((loaded) => {
+            const map = new Map<string, GuildMemberProfile>();
+            const found = new Set<string>();
+            for (const m of loaded) {
+              found.add(m._id);
+              this.caches.clearNegativeMiss(`m:${m._id}`);
+              this.caches.guildMember.set(m._id, m);
+              map.set(m._id, m);
+            }
+            for (const k of missing) {
+              if (!found.has(k)) this.caches.markNegativeMiss(`m:${k}`);
+            }
+            return map;
+          })
+          .catch(() => new Map<string, GuildMemberProfile>())
+          .finally(() => {
+            this.inflightMembers.delete(batchKey);
+          });
+        this.inflightMembers.set(batchKey, p);
       }
+      const loadedMap = await p;
+      for (const [k, v] of loadedMap) result.set(k, v);
     }
     return result;
   }
@@ -369,15 +442,37 @@ export class GuildMemoryService {
     for (const id of pairIds) {
       const cached = this.caches.socialEdge.get(id);
       if (cached) result.set(id, cached);
-      else missing.push(id);
+      else if (!this.caches.isNegativeMiss(`e:${id}`)) missing.push(id);
     }
 
     if (missing.length > 0) {
-      const loaded = await this.socialRepo.findEdgesByIds(missing);
-      for (const e of loaded) {
-        this.caches.socialEdge.set(e._id, e);
-        result.set(e._id, e);
+      const batchKey = missing.slice().sort().join(',');
+      let p = this.inflightEdges.get(batchKey);
+      if (!p) {
+        p = this.socialRepo
+          .findEdgesByIds(missing)
+          .then((loaded) => {
+            const map = new Map<string, GuildSocialEdge>();
+            const found = new Set<string>();
+            for (const e of loaded) {
+              found.add(e._id);
+              this.caches.clearNegativeMiss(`e:${e._id}`);
+              this.caches.socialEdge.set(e._id, e);
+              map.set(e._id, e);
+            }
+            for (const id of missing) {
+              if (!found.has(id)) this.caches.markNegativeMiss(`e:${id}`);
+            }
+            return map;
+          })
+          .catch(() => new Map<string, GuildSocialEdge>())
+          .finally(() => {
+            this.inflightEdges.delete(batchKey);
+          });
+        this.inflightEdges.set(batchKey, p);
       }
+      const loadedMap = await p;
+      for (const [k, v] of loadedMap) result.set(k, v);
     }
     return result;
   }

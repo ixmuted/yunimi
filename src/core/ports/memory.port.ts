@@ -46,6 +46,8 @@ export interface MemoryFact {
   readonly confidence: number;
   readonly status: MemoryFactStatus;
   readonly emb?: MemoryEmbedding;
+  /** Compact 768-byte int8 quantized embedding (BinData) to avoid transferring 9KB float arrays on hot-load. */
+  readonly embQ?: Uint8Array;
   readonly source: MemoryFactSource;
   readonly validFrom: Date;
   readonly validTo?: Date;

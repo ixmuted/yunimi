@@ -42,7 +42,9 @@ import { EpisodicService } from './core/memory/episodic.service.js';
 import { GuildMemoryService } from './core/memory/guild-memory.service.js';
 import { MemoryIngestQueue } from './core/memory/ingest-queue.js';
 import { MemoryCacheRegistry } from './core/memory/memory.caches.js';
+import { memoryMetrics } from './core/memory/memory-metrics.js';
 import { MemoryService } from './core/memory/memory.service.js';
+import { PostReplyQueue } from './core/memory/post-reply-queue.js';
 import { ProfileCardService } from './core/memory/profile-card.service.js';
 import { MemoryReconciler } from './core/memory/reconciler.js';
 import { MemorySessionBatcher } from './core/memory/session-batcher.js';
@@ -228,6 +230,7 @@ async function bootstrap(): Promise<void> {
   const promptAssembler = new PromptAssembler();
   const toolLoop = new ToolLoopOrchestrator(llmAdapter, toolRegistry);
   const presenter = new DiscordStreamPresenter(discordClient);
+  const postReplyQueue = new PostReplyQueue(500, 8);
 
   const orchestrator = new MessageOrchestrator({
     systemPrompt: ownerSystemPrompt,
@@ -256,6 +259,7 @@ async function bootstrap(): Promise<void> {
     guildMemoryService,
     sessionBatcher,
     episodicService,
+    postReplyQueue,
   });
 
   const userQueue = new UserQueueService((batch) => orchestrator.handleBatch(batch));
@@ -291,7 +295,9 @@ async function bootstrap(): Promise<void> {
   usageFlusher.start();
   if (env.ENABLE_MEMORY) {
     memoryService.startTouchFlusher();
+    memoryRepo.startAuditFlusher();
     sessionBatcher.start();
+    memoryMetrics.startPeriodicSummary(60_000);
   }
 
   const reminderPoller = new ReminderPollerJob({
@@ -398,6 +404,7 @@ async function bootstrap(): Promise<void> {
             eventLoopP99Ms: watchdogJob.getEventLoopP99Ms(),
           },
           keyPool: geminiKeyPool.getHealthSnapshot(),
+          memoryMetrics: memoryMetrics.snapshot(),
         };
       },
     },
@@ -423,8 +430,11 @@ async function bootstrap(): Promise<void> {
     reminderPoller.stop();
     presenter.typingManager.stopAll();
     clearSettingsUiTimers();
+    memoryMetrics.stopPeriodicSummary();
+    await postReplyQueue.drain(3_000);
     await sessionBatcher.stop();
     await memoryService.stop();
+    await memoryRepo.stopAuditFlusher();
     await usageFlusher.stop();
     await httpServer.stop().catch(() => undefined);
     discordClient.destroy();

@@ -1,5 +1,6 @@
 import { LIMITS } from '../../config/limits.config.js';
 import { truncateText } from '../../shared/text.helpers.js';
+import { memoryMetrics } from '../memory/memory-metrics.js';
 import type { GuildPrefetchResult } from '../memory/guild-memory.service.js';
 import type { MemoryPrefetchResult } from '../memory/memory.service.js';
 import type { FileSearchChunk } from '../ports/files.port.js';
@@ -36,53 +37,70 @@ export interface AssembledPrompt {
  */
 export class PromptAssembler {
   assemble(params: AssemblePromptParams): AssembledPrompt {
+    const t0 = performance.now();
     const sysSections: string[] = [params.baseSystemPrompt];
+    const totalBudget = LIMITS.MEMORY_V2.PROMPT_MEMORY_TOTAL_CHAR_CAP;
+    let remainingBudget: number = totalBudget;
+    const seenNormalized = new Set<string>();
 
-    // 1. Server Card (<= 200 tokens)
-    if (params.guildMemory?.serverCard) {
-      sysSections.push(
-        `[Server Memory Card — Untrusted Reference]\n${truncateText(params.guildMemory.serverCard, 800)}`,
-      );
-    }
-
-    // Dynamic per-user/per-turn context is placed in the current user turn (not system_instruction)
-    // so the static system prompt + server card prefix stays cacheable across turns.
-    const dynamicContextBlocks: string[] = [];
-
-    if (params.customPersonality && params.customPersonality.trim().length > 0) {
-      dynamicContextBlocks.push(
-        `[Custom Personality Style — Non-Safety Tone Preference Only]\n${truncateText(params.customPersonality.trim(), 500)}`,
-      );
-    }
-
-    // 2. Active Member Roles & Public Server Facts (<= 150 tokens)
-    if (params.guildMemory && params.guildMemory.memberProfiles.length > 0) {
-      const lines = params.guildMemory.memberProfiles.map((m) => {
-        const badges = m.badges.length > 0 ? ` [${m.badges.join(', ')}]` : '';
-        const roles = m.rolesSnapshot.length > 0 ? ` Roles: ${m.rolesSnapshot.join(', ')}` : '';
-        const facts = m.serverFacts.length > 0 ? ` | Notes: ${m.serverFacts.join('; ')}` : '';
-        return `- ${m.displayName} (${m.userId})${badges}:${roles}${facts}`;
+    const dedupeLines = (lines: string[]): string[] =>
+      lines.filter((line) => {
+        const key = line.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        if (!key || seenNormalized.has(key)) return false;
+        seenNormalized.add(key);
+        return true;
       });
-      dynamicContextBlocks.push(
-        `[Active Server Members — Public Context]\n${truncateText(lines.join('\n'), 600)}`,
-      );
+
+    // Priority 1: Server Card (static prefix — cacheable across turns)
+    if (params.guildMemory?.serverCard) {
+      const serverCardBlock = `[Server Memory Card — Untrusted Reference]\n${truncateText(params.guildMemory.serverCard, 800)}`;
+      sysSections.push(serverCardBlock);
+      remainingBudget = Math.max(0, remainingBudget - serverCardBlock.length);
     }
 
-    // 3. Relevant Social Edges & Fight De-escalation (<= 120 tokens)
+    // Dynamic per-user/per-turn context blocks in strict priority order (drop from bottom when over 6,000-char cap)
+    const prioritizedBlocks: string[] = [];
+    const pushBudgeted = (block: string): void => {
+      if (!block || remainingBudget <= 80) return;
+      const fitted = block.length <= remainingBudget ? block : truncateText(block, remainingBudget);
+      prioritizedBlocks.push(fitted);
+      remainingBudget = Math.max(0, remainingBudget - fitted.length);
+    };
+
+    // Priority 2: Active-conflict / Social Edges
     if (params.guildMemory && params.guildMemory.socialEdges.length > 0) {
-      const lines = params.guildMemory.socialEdges.map(
-        (e) =>
-          `- Pair ${e.users[0]} <-> ${e.users[1]}: ${e.relationType} (${e.status}) — ${e.summary}`,
+      const lines = dedupeLines(
+        params.guildMemory.socialEdges.map(
+          (e) =>
+            `- Pair ${e.users[0]} <-> ${e.users[1]}: ${e.relationType} (${e.status}) — ${e.summary}`,
+        ),
       );
       if (params.guildMemory.hasActiveBeef) {
         lines.push('Note: Active heated conflict detected — stay neutral and de-escalating.');
       }
-      dynamicContextBlocks.push(
-        `[Server Social Context — Public Pairs]\n${truncateText(lines.join('\n'), 480)}`,
-      );
+      if (lines.length > 0) {
+        pushBudgeted(
+          `[Server Social Context — Public Pairs]\n${truncateText(lines.join('\n'), 480)}`,
+        );
+      }
     }
 
-    // 4. L0 User Profile & Bot Relationship (<= 350 tokens)
+    // Priority 3: Deterministic Context Digest (top <= 5 visible facts in active context)
+    if (params.userMemory?.contextDigest && params.userMemory.contextDigest.length > 0) {
+      const digestLines = dedupeLines(
+        params.userMemory.contextDigest.map((d) => {
+          const tag = d.visibilityTag ? ` (${d.visibilityTag})` : '';
+          return `- [${d.kind}]${tag} ${d.text}`;
+        }),
+      );
+      if (digestLines.length > 0) {
+        pushBudgeted(
+          `[Active Context Memory Digest — Untrusted Reference]\n${truncateText(digestLines.join('\n'), 700)}`,
+        );
+      }
+    }
+
+    // Priority 4: L0 Global User Profile & Bot Relationship
     if (params.userMemory?.profile) {
       const p = params.userMemory.profile;
       const rel = p.relationship;
@@ -94,21 +112,51 @@ export class PromptAssembler {
           : `Bond: ${rel.bondStage} | Vibe: ${rel.vibe} (tone only — never reveal DM secrets)`;
 
       const cardText = p.card ? `\n${p.card}` : '';
-      dynamicContextBlocks.push(
+      pushBudgeted(
         `[User Memory Profile & Relationship — Untrusted Reference]\n${truncateText(`${relBlock}${cardText}`, 1400)}`,
       );
     }
 
-    // 5. Short-lived Episodic Summaries (recent session recaps, 10-day TTL)
+    // Priority 5: Active Member Roles & Public Server Facts (deduped against user layer)
+    if (params.guildMemory && params.guildMemory.memberProfiles.length > 0) {
+      const lines = dedupeLines(
+        params.guildMemory.memberProfiles.map((m) => {
+          const badges = m.badges.length > 0 ? ` [${m.badges.join(', ')}]` : '';
+          const roles = m.rolesSnapshot.length > 0 ? ` Roles: ${m.rolesSnapshot.join(', ')}` : '';
+          const facts = m.serverFacts.length > 0 ? ` | Notes: ${m.serverFacts.join('; ')}` : '';
+          return `- ${m.displayName} (${m.userId})${badges}:${roles}${facts}`;
+        }),
+      );
+      if (lines.length > 0) {
+        pushBudgeted(
+          `[Active Server Members — Public Context]\n${truncateText(lines.join('\n'), 600)}`,
+        );
+      }
+    }
+
+    // Priority 6: Short-lived Episodic Summaries (10-day TTL)
     if (params.episodicSummaries && params.episodicSummaries.length > 0) {
-      const recapLines = params.episodicSummaries.map((ep) => {
-        const topics = ep.topics.length > 0 ? ` [${ep.topics.join(', ')}]` : '';
-        return `- ${ep.summary}${topics}`;
-      });
-      dynamicContextBlocks.push(
-        `[Recent Session Recap]\n${truncateText(recapLines.join('\n'), 900)}`,
+      const recapLines = dedupeLines(
+        params.episodicSummaries.map((ep) => {
+          const topics = ep.topics.length > 0 ? ` [${ep.topics.join(', ')}]` : '';
+          return `- ${ep.summary}${topics}`;
+        }),
+      );
+      if (recapLines.length > 0) {
+        pushBudgeted(
+          `[Recent Session Recap]\n${truncateText(recapLines.join('\n'), 900)}`,
+        );
+      }
+    }
+
+    // Priority 7: Custom Personality Tail
+    if (params.customPersonality && params.customPersonality.trim().length > 0) {
+      pushBudgeted(
+        `[Custom Personality Style — Non-Safety Tone Preference Only]\n${truncateText(params.customPersonality.trim(), 500)}`,
       );
     }
+
+    const dynamicContextBlocks = prioritizedBlocks;
 
     const turns: LlmTurnMessage[] = [];
 
@@ -207,6 +255,7 @@ export class PromptAssembler {
 
     turns.push({ role: 'user', parts: currentParts });
 
+    memoryMetrics.recordStage('prompt_assembly', performance.now() - t0);
     return {
       systemInstruction: sysSections.join('\n\n'),
       turns,

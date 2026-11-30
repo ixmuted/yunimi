@@ -9,6 +9,7 @@ import type {
   UserMemoryProfile,
 } from '../ports/memory.port.js';
 import type { UserCentroidIndex } from './centroid-index.js';
+import { memoryMetrics } from './memory-metrics.js';
 
 export interface HotFactEntry {
   readonly _id: string;
@@ -24,6 +25,8 @@ export interface HotUserIndex {
   readonly userId: string;
   readonly facts: readonly HotFactEntry[];
   readonly loadedAt: number;
+  /** True when L1 holds ALL active facts for this user (count < L1 cap), so L2 $vectorSearch is never needed. */
+  readonly complete?: boolean;
   centroidIndex?: UserCentroidIndex | null;
 }
 
@@ -83,6 +86,7 @@ export class BoundedByteLRU<K, V> {
       const oldest = this.map.get(oldestKey);
       if (oldest) this.usedBytes -= oldest.bytes;
       this.map.delete(oldestKey);
+      memoryMetrics.inc('evictions');
     }
 
     this.map.set(key, { value, bytes });
@@ -139,6 +143,8 @@ export class MemoryCacheRegistry {
   public readonly socialEdge: BoundedByteLRU<string, GuildSocialEdge>;
   public readonly queryEmbedding: BoundedByteLRU<string, CachedQueryEmbedding>;
   public readonly episodicSummary: BoundedByteLRU<string, readonly EpisodicSummaryDoc[]>;
+  /** Short-TTL negative-miss cache (60s) so empty member/edge/episodic lookups do 0 Mongo reads on warm turns. */
+  private readonly negativeMisses = new Map<string, number>();
 
   constructor() {
     this.hotIndex = new BoundedByteLRU(
@@ -218,8 +224,31 @@ export class MemoryCacheRegistry {
     });
   }
 
+  isNegativeMiss(key: string, now = Date.now()): boolean {
+    const exp = this.negativeMisses.get(key);
+    if (exp === undefined) return false;
+    if (now > exp) {
+      this.negativeMisses.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  markNegativeMiss(key: string, ttlMs = 60_000, now = Date.now()): void {
+    if (this.negativeMisses.size >= 4_000) {
+      const oldest = this.negativeMisses.keys().next().value as string | undefined;
+      if (oldest !== undefined) this.negativeMisses.delete(oldest);
+    }
+    this.negativeMisses.set(key, now + ttlMs);
+  }
+
+  clearNegativeMiss(key: string): void {
+    this.negativeMisses.delete(key);
+  }
+
   /** Tier 1 (RSS >= 260 MB): Clear socialEdge & guildMemory; shrink guildMember, episodic, queryEmbedding 50%; keep hotIndex & profileCard. */
   shedTier1Warn(): void {
+    this.negativeMisses.clear();
     this.socialEdge.clear();
     this.guildMemory.clear();
     this.guildMember.shrinkTo(0.5);
@@ -229,6 +258,7 @@ export class MemoryCacheRegistry {
 
   /** Tier 2 (RSS >= 285 MB): Clear socialEdge, guildMemory, guildMember, queryEmbedding; shrink hotIndex & episodic 50%; keep L0 profileCard. */
   shedTier2High(): void {
+    this.negativeMisses.clear();
     this.socialEdge.clear();
     this.guildMemory.clear();
     this.guildMember.clear();
@@ -239,6 +269,7 @@ export class MemoryCacheRegistry {
 
   /** Tier 3 (RSS >= 300 MB): Clear all secondary & hotIndex caches; shrink L0 profileCard to 25% (keeps hottest users' L0 cards). */
   shedTier3Critical(): void {
+    this.negativeMisses.clear();
     this.socialEdge.clear();
     this.guildMemory.clear();
     this.guildMember.clear();

@@ -17,9 +17,12 @@ import {
 } from '../agent/tools/tool.types.js';
 import type { MediaRouterService } from '../conversation/media-router.service.js';
 import type { PromptAssembler } from '../conversation/prompt-assembler.js';
+import { createMemoryDeadline } from '../memory/deadline.js';
 import type { EpisodicService } from '../memory/episodic.service.js';
 import type { GuildMemoryService } from '../memory/guild-memory.service.js';
+import { memoryMetrics } from '../memory/memory-metrics.js';
 import type { MemoryService } from '../memory/memory.service.js';
+import type { PostReplyQueue } from '../memory/post-reply-queue.js';
 import type { MemorySessionBatcher } from '../memory/session-batcher.js';
 import type { DiscordPermName } from '../ports/discord-actions.port.js';
 import type { IFileSearchPort } from '../ports/files.port.js';
@@ -68,6 +71,7 @@ export interface MessageOrchestratorDeps {
   guildMemoryService?: GuildMemoryService;
   sessionBatcher?: MemorySessionBatcher;
   episodicService?: EpisodicService;
+  postReplyQueue?: PostReplyQueue;
 }
 
 export function buildConversationKey(
@@ -164,6 +168,25 @@ export class MessageOrchestrator {
           .join('\n')
       : undefined;
 
+    const memoryEnabledGlobal = this.deps.enableMemory !== false;
+    const userMemoryOn = memoryEnabledGlobal && effective.memoryEnabled;
+    const serverMemoryOn =
+      memoryEnabledGlobal && Boolean(message.guildId) && effective.serverMemoryEnabled;
+    const convKey = buildConversationKey(
+      message.guildId,
+      message.channelId,
+      message.authorId,
+      effective.serverChatHistory,
+      effective.crossContextEnabled,
+    );
+
+    // Phase 1: Fire-and-forget cache warm-up IN PARALLEL with Decision 1 triage (zero embeddings)
+    const warmupT0 = performance.now();
+    if (userMemoryOn) this.deps.memoryService?.warmUp(message.authorId);
+    if (serverMemoryOn && message.guildId) this.deps.guildMemoryService?.warmUpGuild(message.guildId);
+    if (userMemoryOn || serverMemoryOn) this.deps.episodicService?.warmUp(convKey);
+    memoryMetrics.recordStage('warmup', performance.now() - warmupT0);
+
     const triage = await this.deps.triageService.evaluate({
       userMessage: message.cleanContent,
       hasMedia:
@@ -217,6 +240,69 @@ export class MessageOrchestrator {
     );
 
     try {
+      // Phase 1: ALL memory/guild/episodic/file prefetch runs BEFORE acquiring an LLM slot,
+      // hard-bounded by ONE shared 300ms deadline so memory never stalls replies or holds LLM slots.
+      const memTotalT0 = performance.now();
+      const deadline = createMemoryDeadline(LIMITS.MEMORY_V2.PREFETCH_DEADLINE_MS);
+      const recentMessages = await deadline.race(
+        this.deps.conversationRepo.getRecent(convKey, LIMITS.CONTEXT.MAX_RECENT_MESSAGES),
+        () => [],
+      );
+
+      const recentSpeakerIds = Array.from(
+        new Set(
+          [...recentMessages]
+            .reverse()
+            .map((m) => m.authorId)
+            .filter((id): id is string => Boolean(id && id !== message.authorId)),
+        ),
+      ).slice(0, 4);
+
+      const memoryCtx: MemoryContext = message.guildId
+        ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
+        : { kind: 'dm', userId: message.authorId };
+
+      const shouldPrefetchMemory = userMemoryOn && triage.needsMemoryPrefetch !== false;
+
+      const [userMemory, guildMemory, episodicSummaries, fileSearchChunks] = await Promise.all([
+        this.deps.memoryService && shouldPrefetchMemory
+          ? this.deps.memoryService.prefetch({
+              ctx: memoryCtx,
+              queryText: message.cleanContent,
+              userMemoryEnabled: userMemoryOn,
+              deadline,
+            })
+          : Promise.resolve(undefined),
+        this.deps.guildMemoryService && message.guildId && serverMemoryOn
+          ? this.deps.guildMemoryService.prefetch({
+              ctx: memoryCtx,
+              serverMemoryEnabled: true,
+              mentionedUserIds: message.mentionedUserIds,
+              replyToUserId: message.replyContext?.authorId,
+              recentSpeakerIds,
+              liveRoles: message.liveRoles,
+              deadline,
+            })
+          : Promise.resolve(undefined),
+        this.deps.episodicService && (userMemoryOn || serverMemoryOn)
+          ? this.deps.episodicService.prefetchRecent(convKey, new Date(), deadline).catch(() => [])
+          : Promise.resolve([]),
+        this.deps.enableFileSearch &&
+        message.isOwnerGuild &&
+        this.deps.fileSearch &&
+        message.cleanContent.length > 0
+          ? deadline.race(
+              this.deps.fileSearch
+                .search(message.cleanContent, this.deps.fileSearchStoreName ?? 'default', 3)
+                .catch(() => []),
+              () => [],
+            )
+          : Promise.resolve([]),
+      ]);
+      memoryMetrics.recordStage('total_memory', performance.now() - memTotalT0);
+
+      let postReplyWork: (() => Promise<void>) | null = null;
+
       await this.deps.rateLimiter.withLlmSlot(async () => {
         const hasAnyMedia =
           message.isOwnerGuild &&
@@ -226,69 +312,6 @@ export class MessageOrchestrator {
         const mediaResult = hasAnyMedia
           ? await this.deps.mediaRouter.routeMedia(message)
           : { parts: [], warnings: message.mediaWarnings, notes: [] };
-        const convKey = buildConversationKey(
-          message.guildId,
-          message.channelId,
-          message.authorId,
-          effective.serverChatHistory,
-          effective.crossContextEnabled,
-        );
-        const recentMessages = await this.deps.conversationRepo.getRecent(
-          convKey,
-          LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
-        );
-
-        const recentSpeakerIds = Array.from(
-          new Set(
-            [...recentMessages]
-              .reverse()
-              .map((m) => m.authorId)
-              .filter((id): id is string => Boolean(id && id !== message.authorId)),
-          ),
-        ).slice(0, 4);
-
-        const memoryEnabledGlobal = this.deps.enableMemory !== false;
-        const userMemoryOn = memoryEnabledGlobal && effective.memoryEnabled;
-        const serverMemoryOn =
-          memoryEnabledGlobal && Boolean(message.guildId) && effective.serverMemoryEnabled;
-
-        const memoryCtx: MemoryContext = message.guildId
-          ? { kind: 'guild', userId: message.authorId, guildId: message.guildId }
-          : { kind: 'dm', userId: message.authorId };
-
-        // Gate memory prefetch on triage.needsMemoryPrefetch so skipped turns burn 0 embedding calls
-        const shouldPrefetchMemory = userMemoryOn && triage.needsMemoryPrefetch !== false;
-
-        const [userMemory, guildMemory, episodicSummaries, fileSearchChunks] = await Promise.all([
-          this.deps.memoryService && shouldPrefetchMemory
-            ? this.deps.memoryService.prefetch({
-                ctx: memoryCtx,
-                queryText: message.cleanContent,
-                userMemoryEnabled: userMemoryOn,
-              })
-            : Promise.resolve(undefined),
-          this.deps.guildMemoryService && message.guildId && serverMemoryOn
-            ? this.deps.guildMemoryService.prefetch({
-                ctx: memoryCtx,
-                serverMemoryEnabled: true,
-                mentionedUserIds: message.mentionedUserIds,
-                replyToUserId: message.replyContext?.authorId,
-                recentSpeakerIds,
-                liveRoles: message.liveRoles,
-              })
-            : Promise.resolve(undefined),
-          this.deps.episodicService && (userMemoryOn || serverMemoryOn)
-            ? this.deps.episodicService.prefetchRecent(convKey).catch(() => [])
-            : Promise.resolve([]),
-          this.deps.enableFileSearch &&
-          message.isOwnerGuild &&
-          this.deps.fileSearch &&
-          message.cleanContent.length > 0
-            ? this.deps.fileSearch
-                .search(message.cleanContent, this.deps.fileSearchStoreName ?? 'default', 3)
-                .catch(() => [])
-            : Promise.resolve([]),
-        ]);
 
         const activeSystemPrompt = message.isOwnerGuild
           ? this.deps.systemPrompt
@@ -376,71 +399,82 @@ export class MessageOrchestrator {
           sideEffects: loopResult.sideEffects,
         });
 
-        if (!loopResult.sideEffects.abortReply) {
-          const now = new Date();
-          const userRecord: ConversationMessage = {
-            role: 'user',
-            content: truncateText(
-              message.cleanContent || '[Media message]',
-              LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
-            ),
-            authorId: message.authorId,
-            authorName: message.authorName,
-            messageId: message.messageId,
-            timestamp: new Date(message.timestampIso),
-          };
-          const modelRecord: ConversationMessage = {
-            role: 'model',
-            content: truncateText(
-              loopResult.finalText || 'Done.',
-              LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
-            ),
-            timestamp: now,
-          };
-
-          await this.deps.conversationRepo.append(
-            convKey,
-            [userRecord, modelRecord],
-            LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
-          );
-
-          const hasSocialCue =
-            serverMemoryOn &&
-            (message.mentionedUserIds.length > 0 || Boolean(message.replyContext));
-          if (
-            this.deps.sessionBatcher &&
-            (userMemoryOn || serverMemoryOn) &&
-            (triage.memoryWorthy || hasSocialCue) &&
-            message.cleanContent.trim().length > 0
-          ) {
-            this.deps.sessionBatcher.enqueueTurn({
-              _id: randomUUID(),
-              userId: message.authorId,
-              guildId: message.guildId ?? undefined,
-              channelId: message.channelId,
+        // Phase 1: Capture post-reply work and release the LLM slot immediately after finalize()
+        postReplyWork = async () => {
+          if (!loopResult.sideEffects.abortReply) {
+            const now = new Date();
+            const userRecord: ConversationMessage = {
+              role: 'user',
+              content: truncateText(
+                message.cleanContent || '[Media message]',
+                LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
+              ),
+              authorId: message.authorId,
+              authorName: message.authorName,
               messageId: message.messageId,
-              authorDisplayName: message.authorName,
-              authorText: message.cleanContent,
-              assistantText: loopResult.finalText.slice(0, 500),
-              mentionedUserIds: message.mentionedUserIds,
-              replyToUserId: message.replyContext?.authorId,
-              recentSpeakerIds,
-              liveRoles: message.liveRoles,
-              userMemoryEnabled: userMemoryOn,
-              serverMemoryEnabled: serverMemoryOn,
-              createdAt: now,
-            });
-          }
-        }
+              timestamp: new Date(message.timestampIso),
+            };
+            const modelRecord: ConversationMessage = {
+              role: 'model',
+              content: truncateText(
+                loopResult.finalText || 'Done.',
+                LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
+              ),
+              timestamp: now,
+            };
 
-        this.deps.budgetGuard.recordUsage({
-          model: loopResult.modelUsed,
-          userId: message.authorId,
-          guildId: message.guildId,
-          usage: loopResult.totalUsage,
-          decisionTokens: triage.decisionTokens,
-        });
+            await this.deps.conversationRepo.append(
+              convKey,
+              [userRecord, modelRecord],
+              LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+            );
+
+            const hasSocialCue =
+              serverMemoryOn &&
+              (message.mentionedUserIds.length > 0 || Boolean(message.replyContext));
+            if (
+              this.deps.sessionBatcher &&
+              (userMemoryOn || serverMemoryOn) &&
+              (triage.memoryWorthy || hasSocialCue) &&
+              message.cleanContent.trim().length > 0
+            ) {
+              this.deps.sessionBatcher.enqueueTurn({
+                _id: randomUUID(),
+                userId: message.authorId,
+                guildId: message.guildId ?? undefined,
+                channelId: message.channelId,
+                messageId: message.messageId,
+                authorDisplayName: message.authorName,
+                authorText: message.cleanContent,
+                assistantText: loopResult.finalText.slice(0, 500),
+                mentionedUserIds: message.mentionedUserIds,
+                replyToUserId: message.replyContext?.authorId,
+                recentSpeakerIds,
+                liveRoles: message.liveRoles,
+                userMemoryEnabled: userMemoryOn,
+                serverMemoryEnabled: serverMemoryOn,
+                createdAt: now,
+              });
+            }
+          }
+
+          this.deps.budgetGuard.recordUsage({
+            model: loopResult.modelUsed,
+            userId: message.authorId,
+            guildId: message.guildId,
+            usage: loopResult.totalUsage,
+            decisionTokens: triage.decisionTokens,
+          });
+        };
       });
+
+      if (postReplyWork) {
+        if (this.deps.postReplyQueue) {
+          this.deps.postReplyQueue.enqueue(`post-reply:${message.messageId}`, postReplyWork);
+        } else {
+          await (postReplyWork as () => Promise<void>)();
+        }
+      }
     } catch (err) {
       if (isSafetyError(err)) {
         await streamHandle.fail("I can't help with that request.");

@@ -134,11 +134,14 @@ export class EffectiveSettingsService {
       guildId ? this.getGuildSettings(guildId) : Promise.resolve(null),
     ]);
 
-    const crossContextEnabled = Boolean(user.crossContextEnabled);
+    // P10 fix: one logical source of truth per toggle (privacy-safe: never turn memory on implicitly)
+    const logicalUserMemory = Boolean(user.memoryEnabled);
+    const crossContextEnabled = logicalUserMemory;
     const serverOverride = Boolean(guild?.serverOverride && !crossContextEnabled);
     const responseFormat: ResponseFormat =
       serverOverride && guild ? guild.responseFormat : user.responseFormat;
     const memoryAllowed = guild ? guild.memoryAllowed : true;
+    const logicalServerMemory = Boolean(guild?.serverMemoryEnabled);
 
     return {
       userId,
@@ -151,10 +154,10 @@ export class EffectiveSettingsService {
       allowedChannels: guild?.allowedChannels ?? [],
       continuousChannels: guild?.continuousChannels ?? [],
       dailyGuildLimit: guild?.dailyQuotaLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
-      memoryEnabled: Boolean(user.memoryEnabled && memoryAllowed),
+      memoryEnabled: Boolean(logicalUserMemory && memoryAllowed),
       memoryShowFooter: Boolean(user.memoryShowFooter),
-      serverMemoryEnabled: Boolean(guild?.serverMemoryEnabled),
-      serverChatHistory: Boolean(guild?.serverChatHistory),
+      serverMemoryEnabled: logicalServerMemory,
+      serverChatHistory: logicalServerMemory,
       customPersonality:
         serverOverride && guild?.customPersonality
           ? guild.customPersonality

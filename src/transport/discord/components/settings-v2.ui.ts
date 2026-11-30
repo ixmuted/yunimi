@@ -337,7 +337,7 @@ export async function renderUserSettingsPage(
       );
   } else {
     const resetText = formatUtcResetCountdown();
-    const unifiedMemOn = Boolean(user.memoryEnabled || user.crossContextEnabled);
+    const unifiedMemOn = Boolean(user.memoryEnabled);
     const memCtx: MemoryContext = guildId
       ? { kind: 'guild', userId, guildId }
       : { kind: 'dm', userId };
@@ -486,7 +486,7 @@ export async function renderServerSettingsPage(
   } else {
     const resetText = formatUtcResetCountdown();
     const thisChannelAuto = guild.continuousChannels.includes(channelId);
-    const serverMemOn = Boolean(guild.serverMemoryEnabled || guild.serverChatHistory);
+    const serverMemOn = Boolean(guild.serverMemoryEnabled);
     const allowedText =
       guild.allowedChannels.length > 0
         ? guild.allowedChannels.map((id) => `<#${id}>`).join(', ')
@@ -692,7 +692,7 @@ export async function handleSettingsButton(
 
   if (id === SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE) {
     const current = await deps.settingsService.getUserSettings(userId);
-    const nextVal = !(current.memoryEnabled || current.crossContextEnabled);
+    const nextVal = !Boolean(current.memoryEnabled);
     await deps.settingsService.updateUserSettings(userId, {
       memoryEnabled: nextVal,
       crossContextEnabled: nextVal,
@@ -918,7 +918,7 @@ export async function handleSettingsButton(
   // Unified Server Memory toggle: controls both shared server memory AND server-wide shared history
   if (id === SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE) {
     const current = await deps.settingsService.getGuildSettings(guildId);
-    const nextVal = !(current.serverMemoryEnabled || current.serverChatHistory);
+    const nextVal = !Boolean(current.serverMemoryEnabled);
     await deps.settingsService.updateGuildSettings(guildId, {
       serverMemoryEnabled: nextVal,
       serverChatHistory: nextVal,

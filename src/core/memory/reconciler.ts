@@ -12,6 +12,8 @@ import type {
 } from '../ports/memory.port.js';
 import { selectTopClusterFactIndices } from './centroid-index.js';
 import type { HotFactEntry, MemoryCacheRegistry } from './memory.caches.js';
+import { memoryMetrics } from './memory-metrics.js';
+import { clampExtractedScope } from './partitioned-hot-index.js';
 import { cosineFloat32, cosineInt8, MRL_FINE_DIMS, quantizeUnitVector } from './ranker.js';
 import { checkNeverStore } from './scope.policy.js';
 
@@ -21,6 +23,7 @@ export interface ReconcileSummary {
   superseded: number;
   nooped: number;
   blocked: number;
+  mutatedFacts?: MemoryFact[];
 }
 
 interface CandidateMatch {
@@ -58,6 +61,7 @@ export class MemoryReconciler {
       superseded: 0,
       nooped: 0,
       blocked: 0,
+      mutatedFacts: [],
     };
 
     if (candidates.length === 0) return summary;
@@ -69,7 +73,11 @@ export class MemoryReconciler {
         summary.blocked += 1;
         continue;
       }
-      validCandidates.push({ id: randomUUID(), candidate: c });
+      const safeScope =
+        source.origin === 'auto_extract'
+          ? clampExtractedScope(c.scope, source.guildId)
+          : c.scope;
+      validCandidates.push({ id: randomUUID(), candidate: { ...c, scope: safeScope } });
     }
 
     if (validCandidates.length === 0) return summary;
@@ -305,6 +313,7 @@ export class MemoryReconciler {
     source: Omit<MemoryFactSource, 'recordedAt'>,
     now: Date,
   ): Promise<void> {
+    const embQ = vec ? Buffer.from(quantizeUnitVector(vec)) : undefined;
     const fact: MemoryFact = {
       _id: factId,
       userId,
@@ -317,6 +326,7 @@ export class MemoryReconciler {
       emb: vec
         ? { model: 'gemini-embedding-2', dim: 768, v: Array.from(vec) }
         : undefined,
+      embQ,
       source: { ...source, recordedAt: now },
       validFrom: now,
       accessCount: 0,
@@ -325,6 +335,16 @@ export class MemoryReconciler {
       updatedAt: now,
     };
     await this.repo.insertFact(fact);
+    if (this.caches) {
+      const existingHot = this.caches.hotIndex.get(userId);
+      if (existingHot) {
+        const { upsertFactInHotIndex } = await import('./partitioned-hot-index.js');
+        this.caches.hotIndex.set(
+          userId,
+          upsertFactInHotIndex(existingHot, fact, LIMITS.MEMORY_V2.L1_MAX_FACTS_PER_USER),
+        );
+      }
+    }
     await this.repo.appendAudit({
       _id: randomUUID(),
       userId,

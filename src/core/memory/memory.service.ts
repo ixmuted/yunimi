@@ -13,7 +13,15 @@ import type {
   UserRelationshipState,
 } from '../ports/memory.port.js';
 import { buildCentroidIndexAsync } from './centroid-index.js';
+import type { MemoryDeadline } from './deadline.js';
 import type { HotFactEntry, HotUserIndex, MemoryCacheRegistry } from './memory.caches.js';
+import { memoryMetrics } from './memory-metrics.js';
+import {
+  buildContextDigest,
+  isTrivialQueryText,
+  removeFactFromHotIndex,
+  toHotFactEntry,
+} from './partitioned-hot-index.js';
 import { defaultRelationship } from './profile-card.service.js';
 import { quantizeUnitVector, rankHotFacts, type RankedFact } from './ranker.js';
 import type { MemoryReconciler } from './reconciler.js';
@@ -24,17 +32,26 @@ import {
   checkNeverStore,
 } from './scope.policy.js';
 
+export interface ContextDigestItem {
+  readonly factId: string;
+  readonly kind: MemoryFactKind;
+  readonly text: string;
+  readonly visibilityTag?: 'from a server';
+}
+
 export interface MemoryPrefetchRequest {
   readonly ctx: MemoryContext;
   readonly queryText: string;
   readonly userMemoryEnabled: boolean;
   readonly timeoutMs?: number;
+  readonly deadline?: MemoryDeadline;
 }
 
 export interface MemoryPrefetchResult {
   readonly profile: UserMemoryProfile | null;
   readonly relationshipMode: 'full' | 'tone_only';
   readonly deltaFacts: readonly RankedFact[];
+  readonly contextDigest?: readonly ContextDigestItem[];
   readonly source: 'disabled' | 'l1_ram' | 'l2_vector' | 'lexical_fallback' | 'timeout';
   readonly elapsedMs: number;
 }
@@ -91,17 +108,7 @@ function withLazyFallbackTimeout<T>(
   });
 }
 
-function toHotEntry(fact: MemoryFact): HotFactEntry {
-  return {
-    _id: fact._id,
-    kind: fact.kind,
-    text: fact.text,
-    scope: fact.scope,
-    importance: fact.importance,
-    lastAccessedAt: fact.lastAccessedAt,
-    embInt8: fact.emb?.v.length ? quantizeUnitVector(fact.emb.v) : null,
-  };
-}
+const toHotEntry = toHotFactEntry;
 
 export class MemoryService {
   private readonly inflightProfile = new Map<string, Promise<UserMemoryProfile | null>>();
@@ -116,6 +123,16 @@ export class MemoryService {
     private readonly caches: MemoryCacheRegistry,
     private readonly reconciler: MemoryReconciler,
   ) {}
+
+  /** Cache-first fire-and-forget warm-up started in parallel with triage (zero embeddings). */
+  warmUp(userId: string): void {
+    if (!this.caches.profileCard.has(userId) && !this.caches.isNegativeMiss(`p:${userId}`)) {
+      void this.getOrLoadProfile(userId).catch(() => undefined);
+    }
+    if (!this.caches.hotIndex.has(userId)) {
+      void this.getOrLoadHotIndex(userId).catch(() => undefined);
+    }
+  }
 
   setDegradedMode(degraded: boolean): void {
     this.degradedMode = degraded;
@@ -213,19 +230,34 @@ export class MemoryService {
       };
     }
 
-    const timeoutMs = req.timeoutMs ?? LIMITS.MEMORY_V2.PREFETCH_TIMEOUT_MS;
-
-    // Lazy timeout callback computes synchronous BM25-lite lexical fallback over cached hotIndex
-    return withLazyFallbackTimeout(this.runPrefetch(req, start, relMode), timeoutMs, () => {
+    const buildFallback = (): MemoryPrefetchResult => {
+      memoryMetrics.inc('deadlineHit');
       const lexicalFacts = this.rankCachedHotFactsLexical(req.ctx, req.queryText);
+      const cachedHot = this.caches.hotIndex.get(req.ctx.userId);
+      const digest = cachedHot
+        ? buildContextDigest(
+            cachedHot.facts,
+            req.ctx,
+            new Set(lexicalFacts.map((f) => f.factId)),
+            5,
+          )
+        : [];
       return {
         profile: this.caches.profileCard.get(req.ctx.userId) ?? null,
         relationshipMode: relMode,
         deltaFacts: lexicalFacts,
+        contextDigest: digest,
         source: lexicalFacts.length > 0 ? 'lexical_fallback' : 'timeout',
         elapsedMs: Date.now() - start,
       };
-    });
+    };
+
+    if (req.deadline) {
+      return req.deadline.race(this.runPrefetch(req, start, relMode), buildFallback);
+    }
+
+    const timeoutMs = req.timeoutMs ?? LIMITS.MEMORY_V2.PREFETCH_TIMEOUT_MS;
+    return withLazyFallbackTimeout(this.runPrefetch(req, start, relMode), timeoutMs, buildFallback);
   }
 
   private async resolveQueryVector(
@@ -233,6 +265,10 @@ export class MemoryService {
   ): Promise<{ floatVec: Float32Array | null; int8Vec: Int8Array | null }> {
     const trimmed = queryText.trim();
     if (!trimmed) return { floatVec: null, int8Vec: null };
+    if (isTrivialQueryText(trimmed)) {
+      memoryMetrics.inc('trivialEmbedSkipped');
+      return { floatVec: null, int8Vec: null };
+    }
 
     const cachedInt8 = this.caches.getCachedQueryEmbedding(trimmed);
     if (cachedInt8) {
@@ -243,7 +279,9 @@ export class MemoryService {
       return { floatVec: null, int8Vec: null };
     }
 
+    const t0 = performance.now();
     const floatVec = await this.embeddings.embedQuery(trimmed).catch(() => null);
+    memoryMetrics.recordStage('embed', performance.now() - t0);
     if (!floatVec) return { floatVec: null, int8Vec: null };
 
     const int8Vec = quantizeUnitVector(floatVec);
@@ -272,6 +310,7 @@ export class MemoryService {
       }
     }
 
+    const rankT0 = performance.now();
     const l1QueryVec = queryEmb.int8Vec ?? queryEmb.floatVec;
     const l1Ranked = rankHotFacts(visibleEntries, req.queryText, l1QueryVec, {
       finalLimit: LIMITS.MEMORY_V2.DELTA_MAX_FACTS,
@@ -279,17 +318,24 @@ export class MemoryService {
       indexFactPool: hotIndex.facts,
       isVisible: (f) => tagMap.has(f._id),
     }).map((r) => ({ ...r, visibilityTag: tagMap.get(r.factId) }));
+    memoryMetrics.recordStage('ram_rank', performance.now() - rankT0);
 
     const topScore = l1Ranked[0]?.score ?? 0;
     let finalFacts: RankedFact[] = l1Ranked;
     let source: MemoryPrefetchResult['source'] = l1QueryVec ? 'l1_ram' : 'lexical_fallback';
+    if (!l1QueryVec) memoryMetrics.inc('lexicalFallback');
 
-    // L2 MongoDB $vectorSearch fallback ONLY if L1 top score < 0.55 and not in degraded mode
-    if (
+    // P5 fix: NEVER call L2 $vectorSearch when L1 is complete (holds all active facts for this user)
+    const canRunL2 =
+      !hotIndex.complete &&
       !this.degradedMode &&
-      l1QueryVec &&
-      topScore < LIMITS.MEMORY_V2.L2_FALLBACK_SCORE_THRESHOLD
-    ) {
+      Boolean(l1QueryVec) &&
+      topScore < LIMITS.MEMORY_V2.L2_FALLBACK_SCORE_THRESHOLD &&
+      (!req.deadline || req.deadline.remainingMs() > 60);
+
+    if (canRunL2 && l1QueryVec) {
+      const l2T0 = performance.now();
+      memoryMetrics.inc('l2Called');
       try {
         const vectorForAtlas = queryEmb.floatVec
           ? Array.from(queryEmb.floatVec)
@@ -329,6 +375,8 @@ export class MemoryService {
         }
       } catch (err) {
         logger.debug({ err }, 'L2 $vectorSearch skipped/unavailable; keeping L1 results');
+      } finally {
+        memoryMetrics.recordStage('l2_vector', performance.now() - l2T0);
       }
     }
 
@@ -339,10 +387,18 @@ export class MemoryService {
       );
     }
 
+    const contextDigest = buildContextDigest(
+      hotIndex.facts,
+      req.ctx,
+      new Set(finalFacts.map((f) => f.factId)),
+      5,
+    );
+
     return {
       profile,
       relationshipMode: relMode,
       deltaFacts: finalFacts,
+      contextDigest,
       source,
       elapsedMs: Date.now() - start,
     };
@@ -479,7 +535,7 @@ export class MemoryService {
       },
     );
 
-    this.caches.hotIndex.delete(ctx.userId);
+    // P4 fix: reconciler updates resident hotIndex in-place — no whole-user cache invalidation!
     const action =
       res.added > 0
         ? 'ADD'
@@ -511,7 +567,13 @@ export class MemoryService {
     }
 
     if (deletedIds.length > 0) {
-      this.caches.hotIndex.delete(ctx.userId);
+      const existingHot = this.caches.hotIndex.get(ctx.userId);
+      if (existingHot) {
+        this.caches.hotIndex.set(
+          ctx.userId,
+          removeFactFromHotIndex(existingHot, new Set(deletedIds)),
+        );
+      }
       await this.repo.appendAudit({
         _id: randomUUID(),
         userId: ctx.userId,
@@ -583,6 +645,7 @@ export class MemoryService {
   async getOrLoadProfile(userId: string): Promise<UserMemoryProfile | null> {
     const cached = this.caches.profileCard.get(userId);
     if (cached) return cached;
+    if (this.caches.isNegativeMiss(`p:${userId}`)) return null;
 
     const existing = this.inflightProfile.get(userId);
     if (existing) return existing;
@@ -590,7 +653,12 @@ export class MemoryService {
     const p = this.repo
       .getProfile(userId)
       .then((loaded) => {
-        if (loaded) this.caches.profileCard.set(userId, loaded);
+        if (loaded) {
+          this.caches.clearNegativeMiss(`p:${userId}`);
+          this.caches.profileCard.set(userId, loaded);
+        } else {
+          this.caches.markNegativeMiss(`p:${userId}`);
+        }
         return loaded;
       })
       .finally(() => {
@@ -604,11 +672,15 @@ export class MemoryService {
   /** Single-flight cold-load deduplication for L1 HotUserIndex + async centroid build. */
   private async getOrLoadHotIndex(userId: string): Promise<HotUserIndex> {
     const cached = this.caches.hotIndex.get(userId);
-    if (cached) return cached;
+    if (cached) {
+      memoryMetrics.inc('l1Hit');
+      return cached;
+    }
 
     const existing = this.inflightHotIndex.get(userId);
     if (existing) return existing;
 
+    memoryMetrics.inc('coldLoad');
     const p = this.repo
       .findActiveHotFacts(userId, LIMITS.MEMORY_V2.L1_MAX_FACTS_PER_USER)
       .then((facts) => {
@@ -616,6 +688,7 @@ export class MemoryService {
           userId,
           facts: facts.map(toHotEntry),
           loadedAt: Date.now(),
+          complete: facts.length < LIMITS.MEMORY_V2.L1_MAX_FACTS_PER_USER,
         };
         this.caches.hotIndex.set(userId, idx);
         if (!this.degradedMode && idx.facts.length >= LIMITS.MEMORY_V2.KMEANS_MIN_FACTS) {

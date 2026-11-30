@@ -90,14 +90,75 @@ export class MongoMemoryRepository implements IMemoryRepository {
     }
   }
 
+  private readonly auditBuffer: MemoryAuditEntry[] = [];
+  private auditTimer: NodeJS.Timeout | null = null;
+
+  startAuditFlusher(intervalMs = 10_000): void {
+    if (this.auditTimer) return;
+    this.auditTimer = setInterval(() => {
+      void this.flushAudits();
+    }, intervalMs);
+    this.auditTimer.unref();
+  }
+
+  async flushAudits(): Promise<void> {
+    if (this.auditBuffer.length === 0) return;
+    const db = this.mongo.getDb();
+    if (!db) return;
+    const batch = this.auditBuffer.splice(0, this.auditBuffer.length);
+    await db
+      .collection<MemoryAuditEntry>('memory_audit')
+      .insertMany(batch, { ordered: false })
+      .catch(() => undefined);
+  }
+
+  async stopAuditFlusher(): Promise<void> {
+    if (this.auditTimer) {
+      clearInterval(this.auditTimer);
+      this.auditTimer = null;
+    }
+    await this.flushAudits();
+  }
+
+  /**
+   * Phase 5 wire-transfer optimization:
+   * When `embQ` (768-byte BinData) exists, strip the 9KB float `emb.v` array server-side
+   * before sending over Atlas M0 network; old rows without `embQ` still return `emb.v` seamlessly.
+   */
   async findActiveHotFacts(userId: string, limit: number): Promise<MemoryFact[]> {
     const db = this.mongo.getDb();
     if (!db) return [];
     return db
       .collection<MemoryFact>('memory_facts')
-      .find({ userId, status: 'active' })
-      .sort({ importance: -1, lastAccessedAt: -1 })
-      .limit(limit)
+      .aggregate<MemoryFact>([
+        { $match: { userId, status: 'active' } },
+        { $sort: { importance: -1, lastAccessedAt: -1 } },
+        { $limit: limit },
+        {
+          $project: {
+            _id: 1,
+            userId: 1,
+            kind: 1,
+            text: 1,
+            scope: 1,
+            importance: 1,
+            confidence: 1,
+            status: 1,
+            embQ: 1,
+            'emb.model': 1,
+            'emb.dim': 1,
+            'emb.v': {
+              $cond: [{ $ifNull: ['$embQ', false] }, '$$REMOVE', '$emb.v'],
+            },
+            source: 1,
+            validFrom: 1,
+            accessCount: 1,
+            lastAccessedAt: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      ])
       .toArray();
   }
 
@@ -315,11 +376,12 @@ export class MongoMemoryRepository implements IMemoryRepository {
   }
 
   async appendAudit(entry: MemoryAuditEntry): Promise<void> {
-    const db = this.mongo.getDb();
-    if (!db) return;
-    await db
-      .collection<MemoryAuditEntry>('memory_audit')
-      .insertOne(entry)
-      .catch(() => undefined);
+    if (this.auditBuffer.length >= 200) {
+      this.auditBuffer.shift();
+    }
+    this.auditBuffer.push(entry);
+    if (!this.auditTimer) {
+      await this.flushAudits();
+    }
   }
 }

@@ -1,5 +1,7 @@
 import { LIMITS } from '../../config/limits.config.js';
 import { logger } from '../../shared/logger.js';
+import { BackgroundLlmLimiter } from './bg-llm-limiter.js';
+import { memoryMetrics } from './memory-metrics.js';
 import type {
   IMemoryExtractorPort,
   IMemoryRepository,
@@ -34,6 +36,7 @@ export class MemorySessionBatcher {
   private activeFlushes = 0;
   private stopping = false;
   private degradedMode = false;
+  private readonly bgLimiter = new BackgroundLlmLimiter(12, 12);
 
   constructor(
     private readonly ingestQueue: MemoryIngestQueue,
@@ -279,6 +282,11 @@ export class MemorySessionBatcher {
         ? await this.memoryRepo.getProfile(first.userId)
         : null;
 
+      if (!this.bgLimiter.tryAcquire(1)) {
+        await this.memoryRepo.enqueueQueueBatch(turns).catch(() => undefined);
+        return;
+      }
+      memoryMetrics.inc('bgLlmExtract');
       const extracted = await this.extractor.extractFromBatch({
         turns,
         existingRelationship: existingProfile?.relationship,
@@ -291,23 +299,27 @@ export class MemorySessionBatcher {
         : { kind: 'dm', userId: first.userId };
 
       if (extractUserMemory) {
+        let factsChangedCount = 0;
         if (extracted.userFacts.length > 0) {
-          await this.reconciler.reconcile(first.userId, extracted.userFacts, {
+          const rec = await this.reconciler.reconcile(first.userId, extracted.userFacts, {
             origin: 'auto_extract',
             channelId: first.channelId,
             guildId: first.guildId,
             messageId: first.messageId,
             excerpt: first.authorText.slice(0, 120),
           });
-          this.caches.hotIndex.delete(first.userId);
+          factsChangedCount = rec.added + rec.updated + rec.superseded;
         }
 
         await this.profileCards.rebuildUserProfile(
           first.userId,
           extracted.relationshipDelta,
           turns.length,
+          { factsChangedCount },
         );
-        await this.consolidator.consolidateIfNeeded(first.userId);
+        if (!this.degradedMode && this.bgLimiter.tryAcquire(1)) {
+          await this.consolidator.consolidateIfNeeded(first.userId);
+        }
       }
 
       if (extractGuildSocial && first.guildId) {

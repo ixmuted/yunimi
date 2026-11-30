@@ -8,7 +8,9 @@ import type {
   UserMemoryProfile,
   UserRelationshipState,
 } from '../ports/memory.port.js';
+import { LIMITS } from '../../config/limits.config.js';
 import type { MemoryCacheRegistry } from './memory.caches.js';
+import { memoryMetrics } from './memory-metrics.js';
 
 export function defaultRelationship(now: Date = new Date()): UserRelationshipState {
   return {
@@ -79,13 +81,10 @@ export class ProfileCardService {
     userId: string,
     delta?: RelationshipDelta,
     turnsIncrement = 1,
+    opts?: { factsChangedCount?: number; forceCardRebuild?: boolean },
   ): Promise<UserMemoryProfile> {
     const now = new Date();
-    const [existing, facts] = await Promise.all([
-      this.memoryRepo.getProfile(userId),
-      this.memoryRepo.findAllActiveFacts(userId),
-    ]);
-
+    const existing = await this.memoryRepo.getProfile(userId);
     const relationship = applyRelationshipDelta(
       existing?.relationship ?? defaultRelationship(now),
       delta,
@@ -93,20 +92,49 @@ export class ProfileCardService {
       now,
     );
 
+    const changed = opts?.factsChangedCount ?? 0;
+    const elapsedSinceBuild = existing?.builtAt
+      ? now.getTime() - new Date(existing.builtAt).getTime()
+      : Number.POSITIVE_INFINITY;
+    const shouldRebuildCard =
+      Boolean(opts?.forceCardRebuild) ||
+      (changed > 0 &&
+        (!existing?.card ||
+          changed >= LIMITS.MEMORY_V2.CARD_REBUILD_MIN_CHANGES ||
+          elapsedSinceBuild >= LIMITS.MEMORY_V2.CARD_REBUILD_MIN_INTERVAL_MS));
+
+    // Zero-LLM fast path: update relationship stats without calling extractor or scanning all facts
+    if (!shouldRebuildCard && existing) {
+      const updated: UserMemoryProfile = {
+        ...existing,
+        relationship,
+      };
+      await this.memoryRepo.upsertProfile(updated);
+      this.caches.profileCard.set(userId, updated);
+      return updated;
+    }
+
+    const facts = await this.memoryRepo.findAllActiveFacts(userId);
+    // P7 scope safety: persisted profile.card ONLY summarizes global-scoped facts (never guild-X or DM facts)
+    const globalFacts = facts.filter((f) => f.scope.kind === 'global');
+
     const countsByKind: Partial<Record<MemoryFactKind, number>> = {};
     for (const f of facts) {
       countsByKind[f.kind] = (countsByKind[f.kind] ?? 0) + 1;
     }
 
-    let card: string;
-    try {
-      card = await this.extractor.buildUserProfileCard(facts.slice(0, 25), relationship);
-    } catch {
-      card = facts
-        .slice(0, 10)
-        .map((f) => `- [${f.kind}] ${f.text}`)
-        .join('\n')
-        .slice(0, 900);
+    let card = '';
+    if (globalFacts.length > 0) {
+      try {
+        memoryMetrics.inc('bgLlmCard');
+        card = await this.extractor.buildUserProfileCard(globalFacts.slice(0, 25), relationship);
+      } catch {
+        card = globalFacts
+          .slice(0, 10)
+          .map((f) => `- [${f.kind}] ${f.text}`)
+          .join('\n')
+          .slice(0, 900);
+      }
     }
 
     const profile: UserMemoryProfile = {
@@ -114,7 +142,7 @@ export class ProfileCardService {
       card: card.slice(0, 1400),
       relationship,
       countsByKind,
-      factsVersion: (existing?.factsVersion ?? 0) + 1,
+      factsVersion: (existing?.factsVersion ?? 0) + (changed > 0 ? 1 : 0),
       builtAt: now,
     };
 
