@@ -255,15 +255,12 @@ export class DiscordStreamPresenter implements ITransportPort {
     };
 
     return {
-      update: async (content: string) => {
-        if ((!channel && !boundInteraction) || !content.trim()) return;
-        const now = Date.now();
-        if (now - lastEditAt < LIMITS.STREAMING.EDIT_THROTTLE_MS) return;
-        try {
-          await editOrSendText(`${content} ▌`);
-        } catch (err) {
-          logger.debug({ err }, 'Throttled stream edit skipped');
-        }
+      // Keep typing indicator / deferred thinking active and send ONE clean message in finalize()
+      // so Discord never stamps "(edited)" on every reply and REST rate limits stay low.
+      update: async (_content: string) => {
+        void editOrSendText;
+        void lastEditAt;
+        void lastRendered;
       },
 
       finalize: async (content: string, options?: StreamFinalizeOptions) => {

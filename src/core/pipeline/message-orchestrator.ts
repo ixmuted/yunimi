@@ -73,9 +73,12 @@ export function buildConversationKey(
   channelId: string,
   userId: string,
   serverChatHistory = false,
+  crossContextEnabled = false,
 ): string {
+  if (guildId && serverChatHistory) return `guild:${guildId}:shared`;
+  if (crossContextEnabled) return `user:${userId}`;
   if (!guildId) return `dm:${userId}`;
-  return serverChatHistory ? `guild:${guildId}:shared` : `guild:${guildId}:channel:${channelId}`;
+  return `guild:${guildId}:channel:${channelId}`;
 }
 
 export class MessageOrchestrator {
@@ -219,6 +222,7 @@ export class MessageOrchestrator {
           message.channelId,
           message.authorId,
           effective.serverChatHistory,
+          effective.crossContextEnabled,
         );
         const recentMessages = await this.deps.conversationRepo.getRecent(
           convKey,

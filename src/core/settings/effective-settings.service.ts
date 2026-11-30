@@ -17,6 +17,7 @@ export interface EffectiveSettings {
   timezone: string;
   responseFormat: ResponseFormat;
   continuousReply: boolean;
+  crossContextEnabled: boolean;
   serverOverride: boolean;
   allowedChannels: string[];
   continuousChannels: string[];
@@ -34,6 +35,7 @@ const defaultUserSettings = (userId: string): UserSettings => ({
   timezone: 'UTC',
   responseFormat: 'text',
   continuousReply: false,
+  crossContextEnabled: false,
   memoryEnabled: false,
   memoryIncludeSensitive: false,
   memoryShowFooter: true,
@@ -132,7 +134,8 @@ export class EffectiveSettingsService {
       guildId ? this.getGuildSettings(guildId) : Promise.resolve(null),
     ]);
 
-    const serverOverride = guild?.serverOverride ?? false;
+    const crossContextEnabled = Boolean(user.crossContextEnabled);
+    const serverOverride = Boolean(guild?.serverOverride && !crossContextEnabled);
     const responseFormat: ResponseFormat =
       serverOverride && guild ? guild.responseFormat : user.responseFormat;
     const memoryAllowed = guild ? guild.memoryAllowed : true;
@@ -143,6 +146,7 @@ export class EffectiveSettingsService {
       timezone: user.timezone || 'UTC',
       responseFormat,
       continuousReply: user.continuousReply,
+      crossContextEnabled,
       serverOverride,
       allowedChannels: guild?.allowedChannels ?? [],
       continuousChannels: guild?.continuousChannels ?? [],

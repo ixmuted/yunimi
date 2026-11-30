@@ -11,6 +11,7 @@ interface UserDoc {
   timezone: string;
   responseFormat: 'text' | 'v2_card';
   continuousReply: boolean;
+  crossContextEnabled?: boolean;
   memoryEnabled?: boolean;
   memoryIncludeSensitive?: boolean;
   memoryShowFooter?: boolean;
@@ -33,6 +34,7 @@ export class MongoUserRepository implements IUserRepository {
       timezone: doc.timezone ?? 'UTC',
       responseFormat: doc.responseFormat ?? 'text',
       continuousReply: Boolean(doc.continuousReply),
+      crossContextEnabled: Boolean(doc.crossContextEnabled ?? false),
       memoryEnabled: Boolean(doc.memoryEnabled ?? false),
       memoryIncludeSensitive: Boolean(doc.memoryIncludeSensitive ?? false),
       memoryShowFooter: doc.memoryShowFooter ?? true,
@@ -51,6 +53,7 @@ export class MongoUserRepository implements IUserRepository {
       timezone: patch.timezone ?? existing?.timezone ?? 'UTC',
       responseFormat: patch.responseFormat ?? existing?.responseFormat ?? 'text',
       continuousReply: patch.continuousReply ?? existing?.continuousReply ?? false,
+      crossContextEnabled: patch.crossContextEnabled ?? existing?.crossContextEnabled ?? false,
       memoryEnabled: patch.memoryEnabled ?? existing?.memoryEnabled ?? false,
       memoryIncludeSensitive:
         patch.memoryIncludeSensitive ?? existing?.memoryIncludeSensitive ?? false,
@@ -73,6 +76,7 @@ export class MongoUserRepository implements IUserRepository {
             timezone: merged.timezone,
             responseFormat: merged.responseFormat,
             continuousReply: merged.continuousReply,
+            crossContextEnabled: Boolean(merged.crossContextEnabled),
             memoryEnabled: merged.memoryEnabled,
             memoryIncludeSensitive: merged.memoryIncludeSensitive,
             memoryShowFooter: merged.memoryShowFooter,

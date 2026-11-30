@@ -15,6 +15,7 @@ export interface UserSettings {
   timezone: string;
   responseFormat: ResponseFormat;
   continuousReply: boolean;
+  crossContextEnabled?: boolean;
   memoryEnabled: boolean;
   memoryIncludeSensitive: boolean;
   memoryShowFooter: boolean;
@@ -29,6 +30,7 @@ export type UserSettingsPatch = Partial<
     | 'timezone'
     | 'responseFormat'
     | 'continuousReply'
+    | 'crossContextEnabled'
     | 'memoryEnabled'
     | 'memoryIncludeSensitive'
     | 'memoryShowFooter'
