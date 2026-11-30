@@ -629,7 +629,7 @@ export async function handleSettingsButton(
     const current = await deps.settingsService.getUserSettings(userId);
     const input = new TextInputBuilder()
       .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_INPUT)
-      .setLabel('Tone / style instructions (max 500 chars)')
+      .setLabel('Personal persona (max 500 chars)')
       .setStyle(TextInputStyle.Paragraph)
       .setPlaceholder('e.g. Reply concisely with dry humor and code examples.')
       .setRequired(false)
@@ -828,7 +828,7 @@ export async function handleSettingsButton(
     const current = await deps.settingsService.getGuildSettings(guildId);
     const input = new TextInputBuilder()
       .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_INPUT)
-      .setLabel('Server tone / style instructions (max 500 chars)')
+      .setLabel('Server persona (max 500 chars)')
       .setStyle(TextInputStyle.Paragraph)
       .setPlaceholder('e.g. Keep replies upbeat and gaming-themed.')
       .setRequired(false)
