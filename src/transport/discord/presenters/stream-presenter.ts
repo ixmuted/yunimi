@@ -130,6 +130,21 @@ export class DiscordStreamPresenter implements ITransportPort {
     return ch;
   }
 
+  /**
+   * Attach a Discord reply reference (reply arrow) only when another message has
+   * been posted in the channel after the target message (`channel.lastMessageId !== messageId`).
+   */
+  private buildReplyOption(
+    channel: SendableChannels,
+    messageId: string | undefined,
+  ): { messageReference: string; failIfNotExists: false } | undefined {
+    if (!messageId) return undefined;
+    if (!('lastMessageId' in channel)) return undefined;
+    const lastId = channel.lastMessageId;
+    if (!lastId || lastId === messageId) return undefined;
+    return { messageReference: messageId, failIfNotExists: false };
+  }
+
   async sendNotice(
     channelId: string,
     replyToMessageId: string | undefined,
@@ -159,19 +174,16 @@ export class DiscordStreamPresenter implements ITransportPort {
     if (!channel) return;
 
     try {
+      const replyOpt = this.buildReplyOption(channel, replyToMessageId);
       const payload = isError
         ? {
             flags: MessageFlags.IsComponentsV2 as const,
             components: [buildErrorCard(content)],
-            reply: replyToMessageId
-              ? { messageReference: replyToMessageId, failIfNotExists: false }
-              : undefined,
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
           }
         : {
             content: truncateText(content, LIMITS.STREAMING.DISCORD_MAX_MESSAGE_LENGTH),
-            reply: replyToMessageId
-              ? { messageReference: replyToMessageId, failIfNotExists: false }
-              : undefined,
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
           };
 
       await channel.send(payload);
@@ -204,10 +216,10 @@ export class DiscordStreamPresenter implements ITransportPort {
       } else {
         if (!channel) return;
         if (!sentMessage) {
+          const replyOpt = this.buildReplyOption(channel, message.messageId);
           sentMessage = await channel.send({
             content: preview,
-            reply: { messageReference: message.messageId, failIfNotExists: false },
-            allowedMentions: { repliedUser: false },
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
           });
         } else {
           await sentMessage.edit({ content: preview });
@@ -297,11 +309,11 @@ export class DiscordStreamPresenter implements ITransportPort {
               await sentMessage.delete().catch(() => undefined);
             }
             if (!channel) return;
+            const replyOpt = this.buildReplyOption(channel, message.messageId);
             const v2Sent = await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [card],
-              reply: { messageReference: message.messageId, failIfNotExists: false },
-              allowedMentions: { repliedUser: false },
+              ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
             });
             this.recordBotMessage(message.channelId, v2Sent.id, message.authorId);
             await flushSideEffects(options?.sideEffects);
@@ -320,10 +332,10 @@ export class DiscordStreamPresenter implements ITransportPort {
                 this.recordBotMessage(message.channelId, edited.id, message.authorId);
               } else if (channel) {
                 if (!sentMessage) {
+                  const replyOpt = this.buildReplyOption(channel, message.messageId);
                   sentMessage = await channel.send({
                     content: first,
-                    reply: { messageReference: message.messageId, failIfNotExists: false },
-                    allowedMentions: { repliedUser: false },
+                    ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
                   });
                 } else {
                   await sentMessage.edit({ content: first });
@@ -368,10 +380,11 @@ export class DiscordStreamPresenter implements ITransportPort {
           } else if (sentMessage) {
             await sentMessage.edit({ content: `⚠️ ${errMsg}` });
           } else if (channel) {
+            const replyOpt = this.buildReplyOption(channel, message.messageId);
             await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [buildErrorCard(errMsg)],
-              reply: { messageReference: message.messageId, failIfNotExists: false },
+              ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
             });
           }
         } catch (err) {
