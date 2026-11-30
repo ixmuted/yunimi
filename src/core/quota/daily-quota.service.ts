@@ -74,18 +74,14 @@ export class DailyQuotaService {
 
   async checkAndConsume(
     userId: string,
-    guildId: string | null,
-    guildLimit: number = LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+    _guildId: string | null = null,
+    _guildLimit?: number,
     now: Date = new Date(),
   ): Promise<QuotaCheckResult> {
     const dateKey = getUtcDateKey(now);
     const userLimit = LIMITS.QUOTA.USER_DAILY_MESSAGES;
     const resetCountdown = formatUtcResetCountdown(now);
-
-    const [userUsed, guildUsed] = await Promise.all([
-      this.getOrLoadCount(dateKey, 'user', userId),
-      guildId ? this.getOrLoadCount(dateKey, 'guild', guildId) : Promise.resolve(undefined),
-    ]);
+    const userUsed = await this.getOrLoadCount(dateKey, 'user', userId);
 
     if (userUsed >= userLimit) {
       return {
@@ -95,22 +91,6 @@ export class DailyQuotaService {
         dateKey,
         userUsed,
         userLimit,
-        guildUsed,
-        guildLimit: guildId ? guildLimit : undefined,
-        resetCountdown,
-      };
-    }
-
-    if (guildId && guildUsed !== undefined && guildUsed >= guildLimit) {
-      return {
-        allowed: false,
-        exceededScope: 'guild',
-        shouldNotify: this.shouldSendNotice(userId),
-        dateKey,
-        userUsed,
-        userLimit,
-        guildUsed,
-        guildLimit,
         resetCountdown,
       };
     }
@@ -124,51 +104,31 @@ export class DailyQuotaService {
       msgCount: 1,
     });
 
-    let nextGuildUsed: number | undefined;
-    if (guildId && guildUsed !== undefined) {
-      nextGuildUsed = guildUsed + 1;
-      this.countCache.set(this.makeKey(dateKey, 'guild', guildId), nextGuildUsed);
-      this.usageFlusher.enqueue({
-        date: dateKey,
-        scopeType: 'guild',
-        scopeId: guildId,
-        msgCount: 1,
-      });
-    }
-
     return {
       allowed: true,
       shouldNotify: false,
       dateKey,
       userUsed: nextUserUsed,
       userLimit,
-      guildUsed: nextGuildUsed,
-      guildLimit: guildId ? guildLimit : undefined,
       resetCountdown,
     };
   }
 
   async getStatus(
     userId: string,
-    guildId: string | null,
-    guildLimit: number = LIMITS.QUOTA.GUILD_DAILY_MESSAGES,
+    _guildId: string | null = null,
+    _guildLimit?: number,
     now: Date = new Date(),
   ): Promise<QuotaStatus> {
     const dateKey = getUtcDateKey(now);
     const userLimit = LIMITS.QUOTA.USER_DAILY_MESSAGES;
     const resetCountdown = formatUtcResetCountdown(now);
-
-    const [userUsed, guildUsed] = await Promise.all([
-      this.getOrLoadCount(dateKey, 'user', userId),
-      guildId ? this.getOrLoadCount(dateKey, 'guild', guildId) : Promise.resolve(undefined),
-    ]);
+    const userUsed = await this.getOrLoadCount(dateKey, 'user', userId);
 
     return {
       dateKey,
       userUsed,
       userLimit,
-      guildUsed,
-      guildLimit: guildId ? guildLimit : undefined,
       resetCountdown,
     };
   }

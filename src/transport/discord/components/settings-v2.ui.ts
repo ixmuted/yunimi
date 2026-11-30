@@ -485,8 +485,6 @@ export async function renderServerSettingsPage(
       );
   } else {
     const resetText = formatUtcResetCountdown();
-    const guildUsed = quota.guildUsed ?? 0;
-    const guildLimit = quota.guildLimit ?? guild.dailyQuotaLimit ?? 1000;
     const thisChannelAuto = guild.continuousChannels.includes(channelId);
     const serverMemOn = Boolean(guild.serverMemoryEnabled || guild.serverChatHistory);
     const allowedText =
@@ -540,8 +538,8 @@ export async function renderServerSettingsPage(
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
           mediaQuota
-            ? `**Data & Quota**\nToday: **${guildUsed.toLocaleString('en-US')} / ${guildLimit.toLocaleString('en-US')}** msgs • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
-            : `**Data & Quota**\nToday: **${guildUsed.toLocaleString('en-US')} / ${guildLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
+            ? `**Data & Quota**\nServer: **Unlimited** (250/day per user) • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
+            : `**Data & Quota**\nServer: **Unlimited** (250/day per user) • Resets in ${resetText}`,
         ),
       )
       .addActionRowComponents(
