@@ -8,7 +8,7 @@ export type WatchdogState = 'normal' | 'warn' | 'high' | 'critical';
 
 export interface MemoryWatchdogDeps {
   discordClient: Client;
-  ownerGuildId: string;
+  ownerGuildId: string | ReadonlySet<string>;
   flushNonEssentialCaches: () => void;
   flushAllOptionalCaches: () => void;
   onMediaUploadsPausedChange: (paused: boolean) => void;

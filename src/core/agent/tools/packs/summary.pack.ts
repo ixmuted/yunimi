@@ -35,8 +35,8 @@ export class SummaryCapabilityPack implements ICapabilityPack<SummaryAction> {
 
   constructor(private readonly summaryService: SummaryService) {}
 
-  isVisible(): boolean {
-    return true;
+  isVisible(ctx: ToolExecutionContext): boolean {
+    return Boolean(ctx.isOwnerGuild);
   }
 
   buildDeclaration(): ToolDeclaration {

@@ -34,6 +34,7 @@ export const envSchema = z
     GEMINI_API_KEYS: optionalNonEmptyString,
     MONGO_URI: z.string().trim().min(1, 'MONGO_URI is required'),
     MONGO_DB_NAME: z.string().trim().min(1).default('yunimi'),
+    /** Single guild ID or comma-separated list of Owner Server guild IDs. */
     OWNER_GUILD_ID: z.string().trim().min(1, 'OWNER_GUILD_ID is required'),
     GEMINI_WEBHOOK_SECRET: optionalNonEmptyString,
     GIPHY_API_KEY: optionalNonEmptyString,
@@ -70,9 +71,27 @@ export const envSchema = z
         message: 'At least one API key must be provided via GEMINI_API_KEYS or GEMINI_API_KEY',
       });
     }
+    if (parseOwnerGuildIds(val.OWNER_GUILD_ID).size === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['OWNER_GUILD_ID'],
+        message: 'OWNER_GUILD_ID must contain at least one valid guild ID',
+      });
+    }
   });
 
 export type Env = z.infer<typeof envSchema>;
+
+/** Parses one or more comma/whitespace-separated Owner Server guild IDs into a ReadonlySet. */
+export function parseOwnerGuildIds(raw: string | ReadonlySet<string>): ReadonlySet<string> {
+  if (raw instanceof Set) return raw;
+  const set = new Set<string>();
+  for (const part of String(raw).split(/[\s,;]+/)) {
+    const trimmed = part.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return set;
+}
 
 /** Parses and deduplicates Gemini API keys from GEMINI_API_KEYS + GEMINI_API_KEY. */
 export function parseGeminiApiKeys(

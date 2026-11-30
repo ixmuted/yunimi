@@ -91,6 +91,7 @@ export interface SettingsUiDeps {
   conversationRepo: IConversationRepository;
   memoryService?: MemoryService;
   guildMemoryService?: GuildMemoryService;
+  ownerGuildIds?: ReadonlySet<string>;
 }
 
 const TOTAL_PAGES = 2;
@@ -493,9 +494,11 @@ export async function renderServerSettingsPage(
         ? guild.allowedChannels.map((id) => `<#${id}>`).join(', ')
         : 'All channels';
     const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
-    const [recentHist, guildDoc] = await Promise.all([
+    const isOwnerServer = Boolean(deps.ownerGuildIds?.has(guildId));
+    const [recentHist, guildDoc, mediaQuota] = await Promise.all([
       deps.conversationRepo.getRecent(convKey, 1).catch(() => []),
       deps.guildMemoryService ? deps.guildMemoryService.getGuildDoc(guildId).catch(() => null) : Promise.resolve(null),
+      isOwnerServer ? deps.quotaService.getMediaStatus(guildId).catch(() => null) : Promise.resolve(null),
     ]);
     const hasHistory = recentHist.length > 0;
     const hasServerMem = Boolean(guildDoc?.card || (guildDoc?.facts?.length ?? 0) > 0);
@@ -536,7 +539,9 @@ export async function renderServerSettingsPage(
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `**Data & Quota**\nToday: **${guildUsed.toLocaleString('en-US')} / ${guildLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
+          mediaQuota
+            ? `**Data & Quota**\nToday: **${guildUsed.toLocaleString('en-US')} / ${guildLimit.toLocaleString('en-US')}** msgs • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
+            : `**Data & Quota**\nToday: **${guildUsed.toLocaleString('en-US')} / ${guildLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
         ),
       )
       .addActionRowComponents(

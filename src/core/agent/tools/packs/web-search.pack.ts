@@ -42,7 +42,7 @@ export class WebSearchCapabilityPack implements ICapabilityPack<WebSearchAction>
   constructor(private readonly llm: ILlmPort) {}
 
   isVisible(ctx: ToolExecutionContext): boolean {
-    return ctx.features.googleSearchEnabled === true;
+    return Boolean(ctx.isOwnerGuild) && ctx.features.googleSearchEnabled === true;
   }
 
   buildDeclaration(): ToolDeclaration {

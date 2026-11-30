@@ -1,5 +1,7 @@
+import { LIMITS } from '../../../../config/limits.config.js';
 import type { ToolDeclaration } from '../../../ports/llm.port.js';
 import type { IMediaSearchPort } from '../../../ports/media-search.port.js';
+import type { DailyQuotaService } from '../../../quota/daily-quota.service.js';
 import type {
   ICapabilityPack,
   ToolDispatchResult,
@@ -31,10 +33,13 @@ export class MediaFindCapabilityPack implements ICapabilityPack<MediaFindKind> {
     },
   };
 
-  constructor(private readonly mediaSearch: IMediaSearchPort) {}
+  constructor(
+    private readonly mediaSearch: IMediaSearchPort,
+    private readonly quotaService?: DailyQuotaService,
+  ) {}
 
-  isVisible(): boolean {
-    return true;
+  isVisible(ctx: ToolExecutionContext): boolean {
+    return Boolean(ctx.isOwnerGuild);
   }
 
   /** Dynamically narrows kind enum to ["meme"] if GIPHY_API_KEY is unset. */
@@ -71,6 +76,24 @@ export class MediaFindCapabilityPack implements ICapabilityPack<MediaFindKind> {
     ctx: ToolExecutionContext,
     signal: AbortSignal,
   ): Promise<ToolDispatchResult> {
+    if (!ctx.isOwnerGuild || !ctx.guildId) {
+      return { ok: false, code: 'SCOPE_DENIED', error: 'GIFs and memes are only available on Owner Servers.' };
+    }
+
+    if (this.quotaService) {
+      const mediaQuota = await this.quotaService.checkAndConsumeMedia(
+        ctx.guildId,
+        LIMITS.QUOTA.OWNER_MEDIA_DAILY_LIMIT,
+      );
+      if (!mediaQuota.allowed) {
+        return {
+          ok: false,
+          code: 'RATE_LIMITED',
+          error: `Daily GIF & meme limit (${mediaQuota.limit.toLocaleString('en-US')}) reached. Resets in ${mediaQuota.resetCountdown}.`,
+        };
+      }
+    }
+
     const query = typeof args['query'] === 'string' ? args['query'].trim() : '';
 
     if (kind === 'gif' || kind === 'sticker') {

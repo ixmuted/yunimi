@@ -29,7 +29,7 @@ export class DiscordInfoCapabilityPack implements ICapabilityPack<DiscordInfoAct
 
   /** Dynamically omitted (0 schema tokens) in DMs. */
   isVisible(ctx: ToolExecutionContext): boolean {
-    return !ctx.isDm && Boolean(ctx.guildId);
+    return Boolean(ctx.isOwnerGuild) && !ctx.isDm && Boolean(ctx.guildId);
   }
 
   buildDeclaration(): ToolDeclaration {

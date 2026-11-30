@@ -437,10 +437,12 @@ export function buildModelAwareInteractionPayload(
         ? otherTools.filter((t) => t.deferLoading === false)
         : otherTools;
 
-      const useNativeSearchOnly = routedOthers.length === 0 && Boolean(params.enableGoogleSearch);
+      const allowGemmaSearch = params.allowGemmaSearch !== false;
+      const useNativeSearchOnly =
+        allowGemmaSearch && routedOthers.length === 0 && Boolean(params.enableGoogleSearch);
       const gemmaTools = useNativeSearchOnly
         ? []
-        : webSearchTool && (routedOthers.length > 0 || !routingActive)
+        : allowGemmaSearch && webSearchTool && (routedOthers.length > 0 || !routingActive)
           ? [...routedOthers, webSearchTool]
           : routedOthers;
 
@@ -484,8 +486,9 @@ export function buildModelAwareInteractionPayload(
     toolsList.push({ type: 'url_context' });
   }
   // Gemini 4 supports combining google_search with custom tools; Gemma 4 only supports
-  // google_search when no custom function declarations are attached to the same request.
-  if (params.enableGoogleSearch && (!gemma || customToolsAdded === 0)) {
+  // google_search when no custom function declarations are attached and allowGemmaSearch is true.
+  const canAttachGemmaSearch = !gemma || (customToolsAdded === 0 && params.allowGemmaSearch !== false);
+  if (params.enableGoogleSearch && canAttachGemmaSearch) {
     toolsList.push({ type: 'google_search' });
   }
   if (!gemma && params.fileSearchStoreName) {

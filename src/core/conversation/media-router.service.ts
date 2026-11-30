@@ -1,3 +1,4 @@
+import { parseOwnerGuildIds } from '../../config/env.schema.js';
 import { LIMITS } from '../../config/limits.config.js';
 import { ConcurrencySemaphore } from '../../shared/async.helpers.js';
 import { LruCache } from '../../shared/lru-cache.js';
@@ -29,12 +30,14 @@ export class MediaRouterService {
   private readonly globalUploadSemaphore: ConcurrencySemaphore;
   private readonly userUploadSemaphores = new Map<string, ConcurrencySemaphore>();
   private readonly userCooldowns: LruCache<string, number>;
+  private readonly ownerGuildIds: ReadonlySet<string>;
   private mediaUploadsPaused = false;
 
   constructor(
-    private readonly ownerGuildId: string,
+    ownerGuildIds: string | ReadonlySet<string>,
     private readonly filesPort: IFilesPort,
   ) {
+    this.ownerGuildIds = parseOwnerGuildIds(ownerGuildIds);
     this.globalUploadSemaphore = new ConcurrencySemaphore(
       LIMITS.MEDIA.MAX_CONCURRENT_UPLOADS_GLOBAL,
     );
@@ -66,7 +69,7 @@ export class MediaRouterService {
     const notes: string[] = [];
 
     // Strict Owner-Server gate
-    if (!message.guildId || message.guildId !== this.ownerGuildId) {
+    if (!message.guildId || !this.ownerGuildIds.has(message.guildId)) {
       return { parts: [], warnings, notes };
     }
 

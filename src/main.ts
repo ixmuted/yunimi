@@ -24,7 +24,7 @@ import { MongoReminderRepository } from './adapters/mongo/repositories/reminder.
 import { MongoSocialGraphRepository } from './adapters/mongo/repositories/social-graph.repo.js';
 import { MongoUserRepository } from './adapters/mongo/repositories/user.repo.js';
 import { MongoUsageFlusher } from './adapters/mongo/usage-flusher.js';
-import { loadEnv } from './config/env.schema.js';
+import { loadEnv, parseOwnerGuildIds } from './config/env.schema.js';
 import { MODELS, type ChatModelId } from './config/models.config.js';
 import { ToolLoopOrchestrator } from './core/agent/tool-loop.orchestrator.js';
 import { DiscordInfoCapabilityPack } from './core/agent/tools/packs/discord-info.pack.js';
@@ -74,9 +74,26 @@ import { DiscordStreamPresenter } from './transport/discord/presenters/stream-pr
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-async function loadSystemPrompt(): Promise<string> {
+const NORMAL_SERVER_TOOLS_SECTION = [
+  'CAPABILITY TOOLS (ON-DEMAND — NEVER ANNOUNCE OR EXPOSE TOOL NAMES):',
+  '- Only use tools actually attached on the current turn. If memory is disabled and not provided, do not claim you saved or searched it.',
+  '- `memory` (`search`, `save`, `forget`, `social` — only present when user/server memory is enabled): Save durable personal facts for the current user, forget on request, search past memories when referenced, or check public server social context. Respect the Manipulation Safeguards above.',
+  '- `time_schedule` (`now`, `set_tz`, `msg_time`, `elapsed`, `remind`, `list_reminders`, `cancel_reminder`, `birthday`): ALWAYS call `now` when asked for the current time/date (never guess). Save timezone with `set_tz`, manage reminders with `remind`/`list_reminders`/`cancel_reminder` (ask timezone first if unknown), save birthdays silently with `birthday`, and check timestamps/elapsed time with `msg_time`/`elapsed`.',
+].join('\n');
+
+async function loadSystemPrompts(): Promise<{
+  ownerSystemPrompt: string;
+  normalSystemPrompt: string;
+}> {
   const v2Path = resolve(__dirname, '../prompts/system/v1-core.md');
-  return readFile(v2Path, 'utf8');
+  const ownerSystemPrompt = await readFile(v2Path, 'utf8');
+  const marker = 'CAPABILITY TOOLS (ON-DEMAND';
+  const idx = ownerSystemPrompt.indexOf(marker);
+  const normalSystemPrompt =
+    idx >= 0
+      ? `${ownerSystemPrompt.slice(0, idx)}${NORMAL_SERVER_TOOLS_SECTION}`
+      : ownerSystemPrompt;
+  return { ownerSystemPrompt, normalSystemPrompt };
 }
 
 function buildChatFallbackChain(
@@ -96,7 +113,8 @@ function buildChatFallbackChain(
 async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
   const env = loadEnv();
-  const systemPrompt = await loadSystemPrompt();
+  const ownerGuildIds = parseOwnerGuildIds(env.OWNER_GUILD_ID);
+  const { ownerSystemPrompt, normalSystemPrompt } = await loadSystemPrompts();
 
   // 1. Boot Singletons (Mongo + 3-Tier Multi-Key Gemini Pool + Discord Client)
   const mongo = new MongoConnection(env.MONGO_URI, env.MONGO_DB_NAME);
@@ -110,7 +128,7 @@ async function bootstrap(): Promise<void> {
 
   const geminiKeyPool = getGeminiKeyPool(env);
   const primaryGeminiClient = geminiKeyPool.getPrimaryClient();
-  const discordClient = createDiscordClient({ ownerGuildId: env.OWNER_GUILD_ID });
+  const discordClient = createDiscordClient({ ownerGuildId: ownerGuildIds });
 
   // 2. Wire Repositories & Flusher
   const conversationRepo = new MongoConversationRepository(mongo);
@@ -197,19 +215,20 @@ async function bootstrap(): Promise<void> {
     .register(new SummaryCapabilityPack(summaryService))
     .register(new DiscordMsgCapabilityPack(discordActions))
     .register(new DiscordInfoCapabilityPack(discordActions))
-    .register(new MediaFindCapabilityPack(mediaSearch))
+    .register(new MediaFindCapabilityPack(mediaSearch, quotaService))
     .register(new WebSearchCapabilityPack(llmAdapter));
 
-  const mediaRouter = new MediaRouterService(env.OWNER_GUILD_ID, filesAdapter);
+  const mediaRouter = new MediaRouterService(ownerGuildIds, filesAdapter);
   const triageService = new TriageService(decisionAdapter);
   const promptAssembler = new PromptAssembler();
   const toolLoop = new ToolLoopOrchestrator(llmAdapter, toolRegistry);
   const presenter = new DiscordStreamPresenter(discordClient);
 
   const orchestrator = new MessageOrchestrator({
-    systemPrompt,
+    systemPrompt: ownerSystemPrompt,
+    normalSystemPrompt,
     primaryChatModel: env.PRIMARY_CHAT_MODEL,
-    ownerGuildId: env.OWNER_GUILD_ID,
+    ownerGuildId: ownerGuildIds,
     enableGoogleSearch: env.ENABLE_GOOGLE_SEARCH,
     enableFileSearch: env.ENABLE_FILE_SEARCH,
     enableMemory: env.ENABLE_MEMORY,
@@ -237,7 +256,7 @@ async function bootstrap(): Promise<void> {
   const userQueue = new UserQueueService((batch) => orchestrator.handleBatch(batch));
 
   // 6. Wire Discord Ingestion & Events
-  const capabilityGate = new GuildCapabilityGate(env.OWNER_GUILD_ID);
+  const capabilityGate = new GuildCapabilityGate(ownerGuildIds);
   const normalizer = new DiscordMessageNormalizer(capabilityGate);
 
   registerReadyEvent(discordClient, env.DISCORD_TOKEN);
@@ -250,7 +269,7 @@ async function bootstrap(): Promise<void> {
     isUserRateLimited: (uid) => rateLimiter.isUserLimited(uid),
   });
   registerInteractionCreateEvent(discordClient, {
-    ownerGuildId: env.OWNER_GUILD_ID,
+    ownerGuildId: ownerGuildIds,
     orchestrator,
     presenter,
     settingsUiDeps: {
@@ -259,6 +278,7 @@ async function bootstrap(): Promise<void> {
       conversationRepo,
       memoryService,
       guildMemoryService,
+      ownerGuildIds,
     },
   });
 
@@ -295,7 +315,7 @@ async function bootstrap(): Promise<void> {
 
   const watchdogJob = new MemoryWatchdogJob({
     discordClient,
-    ownerGuildId: env.OWNER_GUILD_ID,
+    ownerGuildId: ownerGuildIds,
     flushNonEssentialCaches: () => {
       filesAdapter.clearCache();
       idempotencyRepo.clearCache();
@@ -308,6 +328,7 @@ async function bootstrap(): Promise<void> {
       idempotencyRepo.clearCache();
       embeddingAdapter.clearCache();
       settingsService.clearCaches();
+      quotaService.clearCaches();
       presenter.clearLastBotMessages();
       toolRegistry.clearRateLimits();
     },

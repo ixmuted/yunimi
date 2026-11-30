@@ -83,8 +83,9 @@ export class ToolLoopOrchestrator {
     let modelUsed: ModelId = params.model ?? MODELS.PRIMARY;
 
     const maxSteps = LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS;
+    const maxTotalCalls = LIMITS.CONCURRENCY.MAX_TOOL_CALLS_PER_TURN;
     for (let step = 0; step <= maxSteps; step++) {
-      const isFinalSynthesisStep = step === maxSteps;
+      const isFinalSynthesisStep = step === maxSteps || toolCallsExecuted >= maxTotalCalls;
       const createParams: LlmCreateParams = {
         model: params.model ?? MODELS.PRIMARY,
         systemInstruction: params.systemInstruction,
@@ -94,6 +95,7 @@ export class ToolLoopOrchestrator {
         tools: isFinalSynthesisStep ? [] : [...session.declarations],
         enableUrlContext: ctx.urlContextActive && !ctx.sideEffects.searchMemoryExecuted,
         enableGoogleSearch: params.enableGoogleSearch,
+        allowGemmaSearch: Boolean(ctx.isOwnerGuild),
         fileSearchStoreName: params.fileSearchStoreName,
         thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -154,8 +156,22 @@ export class ToolLoopOrchestrator {
 
       previousInteractionId = stepInteractionId || previousInteractionId;
 
+      const remainingBudget = Math.max(0, maxTotalCalls - toolCallsExecuted);
       const resultParts = await Promise.all(
-        stepToolCalls.map(async (call) => {
+        stepToolCalls.map(async (call, idx) => {
+          if (idx >= remainingBudget) {
+            return {
+              type: 'function_result' as const,
+              callId: call.id,
+              name: call.name,
+              result: {
+                ok: false,
+                code: 'RATE_LIMITED',
+                error: 'Tool call limit for this turn reached. Answer using the info already gathered.',
+              },
+              isError: true,
+            };
+          }
           toolCallsExecuted += 1;
           try {
             const dispatched = await session.dispatch(call.name, call.args);

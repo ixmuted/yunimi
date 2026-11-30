@@ -173,6 +173,45 @@ export class DailyQuotaService {
     };
   }
 
+  async checkAndConsumeMedia(
+    guildId: string,
+    limit: number = LIMITS.QUOTA.OWNER_MEDIA_DAILY_LIMIT,
+    now: Date = new Date(),
+  ): Promise<{ allowed: boolean; used: number; limit: number; resetCountdown: string }> {
+    const dateKey = getUtcDateKey(now);
+    const scopeId = `media:${guildId}`;
+    const resetCountdown = formatUtcResetCountdown(now);
+    const used = await this.getOrLoadCount(dateKey, 'guild', scopeId);
+
+    if (used >= limit) {
+      return { allowed: false, used, limit, resetCountdown };
+    }
+
+    const nextUsed = used + 1;
+    this.countCache.set(this.makeKey(dateKey, 'guild', scopeId), nextUsed);
+    this.usageFlusher.enqueue({
+      date: dateKey,
+      scopeType: 'guild',
+      scopeId,
+      msgCount: 1,
+    });
+    return { allowed: true, used: nextUsed, limit, resetCountdown };
+  }
+
+  async getMediaStatus(
+    guildId: string,
+    limit: number = LIMITS.QUOTA.OWNER_MEDIA_DAILY_LIMIT,
+    now: Date = new Date(),
+  ): Promise<{ used: number; limit: number; resetCountdown: string }> {
+    const dateKey = getUtcDateKey(now);
+    const used = await this.getOrLoadCount(dateKey, 'guild', `media:${guildId}`);
+    return {
+      used,
+      limit,
+      resetCountdown: formatUtcResetCountdown(now),
+    };
+  }
+
   sweepExpired(): number {
     return this.countCache.sweepExpired() + this.noticeCooldownCache.sweepExpired();
   }

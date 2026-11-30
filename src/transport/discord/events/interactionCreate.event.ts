@@ -13,7 +13,7 @@ import {
 } from '../components/settings-v2.ui.js';
 
 export interface InteractionCreateDeps {
-  ownerGuildId: string;
+  ownerGuildId: string | ReadonlySet<string>;
   orchestrator: MessageOrchestrator;
   settingsUiDeps: SettingsUiDeps;
   presenter?: DiscordStreamPresenter;

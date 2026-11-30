@@ -8,14 +8,15 @@ import {
   type Sticker,
   type User,
 } from 'discord.js';
+import { parseOwnerGuildIds } from '../../config/env.schema.js';
 import { logger } from '../../shared/logger.js';
 
 export interface DiscordClientFactoryConfig {
-  readonly ownerGuildId: string;
+  readonly ownerGuildId: string | ReadonlySet<string>;
 }
 
 export function createDiscordClient(config: DiscordClientFactoryConfig): Client {
-  const { ownerGuildId } = config;
+  const ownerGuildIds = parseOwnerGuildIds(config.ownerGuildId);
 
   return new Client({
     intents: [
@@ -74,14 +75,14 @@ export function createDiscordClient(config: DiscordClientFactoryConfig): Client 
         filter:
           () =>
           (sticker: Sticker): boolean =>
-            sticker.guildId !== ownerGuildId,
+            !sticker.guildId || !ownerGuildIds.has(sticker.guildId),
       },
       emojis: {
         interval: 900,
         filter:
           () =>
           (emoji: GuildEmoji): boolean =>
-            emoji.guild.id !== ownerGuildId,
+            !ownerGuildIds.has(emoji.guild.id),
       },
     },
     allowedMentions: {
@@ -93,8 +94,9 @@ export function createDiscordClient(config: DiscordClientFactoryConfig): Client 
 
 export function triggerEmergencyCacheSweep(
   client: Client,
-  ownerGuildId: string,
+  ownerGuildId: string | ReadonlySet<string>,
 ): { messagesSwept: number; membersSwept: number; usersSwept: number } {
+  const ownerGuildIds = parseOwnerGuildIds(ownerGuildId);
   const botId = client.user?.id;
   let messagesSwept = 0;
   let membersSwept = 0;
@@ -107,7 +109,7 @@ export function triggerEmergencyCacheSweep(
 
   for (const guild of client.guilds.cache.values()) {
     membersSwept += guild.members.cache.sweep((member) => member.id !== botId);
-    if (guild.id !== ownerGuildId) {
+    if (!ownerGuildIds.has(guild.id)) {
       guild.emojis.cache.clear();
       guild.stickers.cache.clear();
     }

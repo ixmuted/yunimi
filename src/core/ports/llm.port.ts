@@ -95,6 +95,8 @@ export interface LlmCreateParams {
   tools?: ToolDeclaration[];
   enableUrlContext?: boolean;
   enableGoogleSearch?: boolean;
+  /** When false, Gemma fallback never uses native google_search (used for non-owner servers). */
+  allowGemmaSearch?: boolean;
   fileSearchStoreName?: string;
   thinkingLevel: ThinkingLevel;
   maxOutputTokens?: number;

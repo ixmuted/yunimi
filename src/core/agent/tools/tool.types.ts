@@ -85,6 +85,7 @@ export interface ToolExecutionContext {
   readonly guildId?: string;
   readonly channelId: string;
   readonly isDm: boolean;
+  readonly isOwnerGuild?: boolean;
   readonly timezone: string;
   readonly allowedChannels: ReadonlySet<string>;
   readonly callerPermissions: ReadonlySet<DiscordPermName>;

@@ -1,4 +1,5 @@
 import type { Message } from 'discord.js';
+import { parseOwnerGuildIds } from '../../../config/env.schema.js';
 import { LIMITS } from '../../../config/limits.config.js';
 
 export type GuildCapabilityMode = 'multimodal' | 'text-only';
@@ -37,13 +38,17 @@ const TENOR_GIPHY_URL_RE =
   /^https?:\/\/(?:www\.)?(?:tenor\.com\/view\/|media\.tenor\.com\/|giphy\.com\/gifs\/|media\.giphy\.com\/)\S+$/i;
 
 export class GuildCapabilityGate {
+  private readonly ownerGuildIds: ReadonlySet<string>;
+
   constructor(
-    private readonly ownerGuildId: string,
+    ownerGuildIds: string | ReadonlySet<string>,
     private readonly caps: OwnerMediaCaps = DEFAULT_OWNER_CAPS,
-  ) {}
+  ) {
+    this.ownerGuildIds = parseOwnerGuildIds(ownerGuildIds);
+  }
 
   evaluate(guildId: string | null | undefined): GuildCapabilityDecision {
-    const isOwnerGuild = Boolean(guildId && guildId === this.ownerGuildId);
+    const isOwnerGuild = Boolean(guildId && this.ownerGuildIds.has(guildId));
     if (isOwnerGuild) {
       return {
         mode: 'multimodal',

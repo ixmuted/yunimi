@@ -1,4 +1,5 @@
 import type { ChatInputCommandInteraction } from 'discord.js';
+import { parseOwnerGuildIds } from '../../../../config/env.schema.js';
 import type { MessageOrchestrator } from '../../../../core/pipeline/message-orchestrator.js';
 import type { NormalizedMessage } from '../../../../core/ports/transport.port.js';
 import { safeDefer } from '../../../../shared/discord.helpers.js';
@@ -10,9 +11,10 @@ const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 export async function handleAskCommand(
   interaction: ChatInputCommandInteraction,
   orchestrator: MessageOrchestrator,
-  ownerGuildId: string,
+  ownerGuildId: string | ReadonlySet<string>,
   presenter?: DiscordStreamPresenter,
 ): Promise<void> {
+  const ownerGuildIds = parseOwnerGuildIds(ownerGuildId);
   const prompt = sanitizeUserText(interaction.options.getString('prompt', true));
   await safeDefer(interaction, false);
 
@@ -26,7 +28,7 @@ export async function handleAskCommand(
     channelId: interaction.channelId,
     guildId: interaction.guildId,
     isDm: !interaction.guildId,
-    isOwnerGuild: interaction.guildId === ownerGuildId,
+    isOwnerGuild: Boolean(interaction.guildId && ownerGuildIds.has(interaction.guildId)),
     authorId: interaction.user.id,
     authorName: memberName,
     authorUsername: interaction.user.username,

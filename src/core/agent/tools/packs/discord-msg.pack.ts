@@ -26,8 +26,8 @@ export class DiscordMsgCapabilityPack implements ICapabilityPack<DiscordMsgActio
 
   constructor(private readonly discord: IDiscordActionsPort) {}
 
-  isVisible(): boolean {
-    return true;
+  isVisible(ctx: ToolExecutionContext): boolean {
+    return Boolean(ctx.isOwnerGuild);
   }
 
   buildDeclaration(): ToolDeclaration {

@@ -43,8 +43,9 @@ const EMPTY_PERMS: ReadonlySet<DiscordPermName> = new Set();
 
 export interface MessageOrchestratorDeps {
   systemPrompt: string;
+  normalSystemPrompt?: string;
   primaryChatModel?: ModelId;
-  ownerGuildId: string;
+  ownerGuildId: string | ReadonlySet<string>;
   enableGoogleSearch: boolean;
   enableFileSearch: boolean;
   enableMemory?: boolean;
@@ -217,7 +218,14 @@ export class MessageOrchestrator {
 
     try {
       await this.deps.rateLimiter.withLlmSlot(async () => {
-        const mediaResult = await this.deps.mediaRouter.routeMedia(message);
+        const hasAnyMedia =
+          message.isOwnerGuild &&
+          (message.media.length > 0 ||
+            (message.replyContext?.media.length ?? 0) > 0 ||
+            message.forwards.some((f) => f.media.length > 0));
+        const mediaResult = hasAnyMedia
+          ? await this.deps.mediaRouter.routeMedia(message)
+          : { parts: [], warnings: message.mediaWarnings, notes: [] };
         const convKey = buildConversationKey(
           message.guildId,
           message.channelId,
@@ -282,8 +290,12 @@ export class MessageOrchestrator {
             : Promise.resolve([]),
         ]);
 
+        const activeSystemPrompt = message.isOwnerGuild
+          ? this.deps.systemPrompt
+          : (this.deps.normalSystemPrompt ?? this.deps.systemPrompt);
+
         const assembled = this.deps.promptAssembler.assemble({
-          baseSystemPrompt: this.deps.systemPrompt,
+          baseSystemPrompt: activeSystemPrompt,
           recentMessages,
           currentMessage: message,
           mediaParts: mediaResult.parts,
@@ -321,6 +333,7 @@ export class MessageOrchestrator {
             guildId: message.guildId ?? undefined,
             channelId: message.channelId,
             isDm: message.isDm,
+            isOwnerGuild: message.isOwnerGuild,
             timezone: effective.timezone,
             allowedChannels: new Set(effective.allowedChannels),
             callerPermissions: message.callerPermissions ?? EMPTY_PERMS,
