@@ -333,7 +333,7 @@ export class MessageOrchestrator {
         const sideEffects = createEmptySideEffects();
         const activeModel: ModelId = budgetDegradedToGemma
           ? MODELS.GEMMA_31B
-          : (this.deps.primaryChatModel ?? MODELS.PRIMARY);
+          : (this.deps.primaryChatModel ?? MODELS.GEMMA_31B);
 
         const loopResult = await this.deps.toolLoop.run({
           model: activeModel,

@@ -14,11 +14,21 @@ export type ChatModelId =
   | typeof MODELS.GEMMA_31B
   | typeof MODELS.GEMMA_26B;
 
-export const DEFAULT_CHAT_FALLBACK_CHAIN: readonly ChatModelId[] = [
+/** Temporarily disabled for normal chat; still available for Gemini-required features (e.g. SummaryService). */
+export const DISABLED_CHAT_MODELS: ReadonlySet<ModelId> = new Set<ModelId>([
   MODELS.PRIMARY,
   MODELS.FLASH_LITE,
+]);
+
+export const DEFAULT_CHAT_FALLBACK_CHAIN: readonly ChatModelId[] = [
   MODELS.GEMMA_31B,
   MODELS.GEMMA_26B,
+] as const;
+
+/** Fallback chain for features that require Gemini-only capabilities (url_context, Files API, etc.). */
+export const GEMINI_REQUIRED_FALLBACK_CHAIN: readonly ChatModelId[] = [
+  MODELS.PRIMARY,
+  MODELS.FLASH_LITE,
 ] as const;
 
 export type ThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';

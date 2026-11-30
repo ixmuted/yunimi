@@ -28,7 +28,7 @@ describe('GeminiKeyPool — 3-Tier Cooldown & 2D Failover', () => {
     expect(json).toContain('key#1 (...1111)');
   });
 
-  it('executes 2D failover (all keys on model 1 before model 2) with Tier 1 soft cooldown & Tier 2 escalation', async () => {
+  it('executes key-first 2D failover (all models on key 1 before key 2) with Tier 1 soft cooldown & Tier 2 escalation', async () => {
     let clock = 1_000_000;
     const pool = new GeminiKeyPool({
       apiKeys: ['key-aaaa', 'key-bbbb'],
@@ -39,11 +39,11 @@ describe('GeminiKeyPool — 3-Tier Cooldown & 2D Failover', () => {
 
     const attempts: string[] = [];
     const res = await pool.executeWithFailover(
-      ['gemini-4-hydrogen', 'gemma-4-31b-it'],
+      ['gemma-4-31b-it', 'gemma-4-26b-a4b-it'],
       async (client, model) => {
         const tag = (client as unknown as { tag: string }).tag;
-        attempts.push(`${model}:${tag}`);
-        if (model === 'gemini-4-hydrogen' && tag === 'key-aaaa') {
+        attempts.push(`${tag}:${model}`);
+        if (tag === 'key-aaaa') {
           throw Object.assign(new Error('429 rate limit burst'), { status: 429 });
         }
         return 'ok';
@@ -51,15 +51,19 @@ describe('GeminiKeyPool — 3-Tier Cooldown & 2D Failover', () => {
     );
 
     expect(res.value).toBe('ok');
-    expect(res.modelUsed).toBe('gemini-4-hydrogen');
-    expect(attempts).toEqual(['gemini-4-hydrogen:key-aaaa', 'gemini-4-hydrogen:key-bbbb']);
+    expect(res.modelUsed).toBe('gemma-4-31b-it');
+    expect(attempts).toEqual([
+      'key-aaaa:gemma-4-31b-it',
+      'key-aaaa:gemma-4-26b-a4b-it',
+      'key-bbbb:gemma-4-31b-it',
+    ]);
     expect(pool.getHealthSnapshot().tier1CooldownKeys).toBe(1);
 
     clock += 20_000;
-    const lease2 = pool.acquire('gemini-4-hydrogen', new Set([1]))!;
+    const lease2 = pool.acquireForKey(0, 'gemma-4-31b-it')!;
     pool.reportFailure(lease2, Object.assign(new Error('429 burst #2'), { status: 429 }));
     clock += 35_000;
-    const lease3 = pool.acquire('gemini-4-hydrogen', new Set([1]))!;
+    const lease3 = pool.acquireForKey(0, 'gemma-4-31b-it')!;
     const escalated = pool.reportFailure(
       lease3,
       Object.assign(new Error('429 burst #3'), { status: 429 }),
@@ -67,8 +71,8 @@ describe('GeminiKeyPool — 3-Tier Cooldown & 2D Failover', () => {
     expect(escalated.tier).toBe(2);
     expect(pool.getHealthSnapshot().tier2QuotaKeys).toBe(1);
 
-    const gemmaLease = pool.acquire('gemma-4-31b-it', new Set([1]));
-    expect(gemmaLease?.keyIndex).toBe(0);
+    const otherModelLease = pool.acquireForKey(0, 'gemma-4-26b-a4b-it');
+    expect(otherModelLease?.keyIndex).toBe(0);
   });
 
   it('quarantines Tier 3 auth/billing keys with Half-Open single-probe recovery and permanent disable on invalid key', async () => {

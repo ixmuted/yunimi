@@ -92,6 +92,85 @@ export class GeminiKeyPool {
     return (healthy ?? this.slots[0]!).client;
   }
 
+  /** Returns whether `keyIndex` is currently eligible to serve requests (not disabled or quarantined). */
+  isKeyAvailable(keyIndex: number): boolean {
+    const slot = this.slots[keyIndex];
+    if (!slot) return false;
+    if (slot.status === 'PERMANENTLY_DISABLED' || slot.status === 'HALF_OPEN') return false;
+    if (slot.status === 'TIER3_QUARANTINED') {
+      return this.now() >= slot.quarantineUntil && !slot.halfOpenInFlight;
+    }
+    return true;
+  }
+
+  /**
+   * Returns candidate key indices in key-first rotation order:
+   * healthy keys before half-open-eligible keys, lowest errorScore first, then slot index (Key 1 -> Key 2).
+   */
+  getCandidateKeyIndices(): number[] {
+    const now = this.now();
+    const candidates: Array<{ slot: KeySlot; isHalfOpen: boolean }> = [];
+
+    for (const slot of this.slots) {
+      if (slot.status === 'PERMANENTLY_DISABLED' || slot.status === 'HALF_OPEN') continue;
+      if (slot.status === 'TIER3_QUARANTINED') {
+        if (now >= slot.quarantineUntil && !slot.halfOpenInFlight) {
+          candidates.push({ slot, isHalfOpen: true });
+        }
+        continue;
+      }
+      candidates.push({ slot, isHalfOpen: false });
+    }
+
+    candidates.sort((a, b) => {
+      if (a.isHalfOpen !== b.isHalfOpen) return a.isHalfOpen ? 1 : -1;
+      if (a.slot.errorScore !== b.slot.errorScore) return a.slot.errorScore - b.slot.errorScore;
+      return a.slot.index - b.slot.index;
+    });
+
+    return candidates.map((c) => c.slot.index);
+  }
+
+  /**
+   * Acquires a lease specifically for `(keyIndex, model)` if both the key and that model's bucket are ready.
+   * Synchronously claims Half-Open single-probe lock before any `await`.
+   */
+  acquireForKey(keyIndex: number, model: string): KeyLease | null {
+    const slot = this.slots[keyIndex];
+    if (!slot) return null;
+    const now = this.now();
+
+    if (slot.status === 'PERMANENTLY_DISABLED' || slot.status === 'HALF_OPEN') return null;
+
+    let isHalfOpen = false;
+    if (slot.status === 'TIER3_QUARANTINED') {
+      if (now >= slot.quarantineUntil && !slot.halfOpenInFlight) {
+        isHalfOpen = true;
+      } else {
+        return null;
+      }
+    } else {
+      const bucket = slot.modelBuckets.get(model);
+      if (bucket && bucket.cooldownTier > 0 && now < bucket.cooldownUntil) {
+        return null;
+      }
+    }
+
+    slot.lastUsedAt = now;
+    if (isHalfOpen) {
+      slot.status = 'HALF_OPEN';
+      slot.halfOpenInFlight = true;
+    }
+
+    return {
+      keyIndex: slot.index,
+      keyLabel: slot.label,
+      model,
+      client: slot.client,
+      isHalfOpenProbe: isHalfOpen,
+    };
+  }
+
   /**
    * Acquires the best available key lease for `model`, skipping already-tried keys.
    * Synchronously claims Half-Open single-probe lock before any `await`.
@@ -338,8 +417,9 @@ export class GeminiKeyPool {
   }
 
   /**
-   * 2D Failover Execution (Keys × Models):
-   * Tries all healthy keys for `models[0]` before stepping down to `models[1]`, etc.
+   * Key-First 2D Failover Execution (Key 1 [all models] -> Key 2 [all models]):
+   * Exhausts all models in `models` on the current healthy key before rotating to the next key.
+   * Immediately skips remaining models on a key if it enters Tier 3 quarantine/permanent disable.
    */
   async executeWithFailover<T>(
     models: readonly string[],
@@ -349,10 +429,9 @@ export class GeminiKeyPool {
     let lastError: unknown;
     let lastReason = 'no_healthy_keys';
 
-    for (const model of models) {
-      const triedKeys = new Set<number>();
-
-      while (triedKeys.size < this.slots.length) {
+    const keyOrder = this.getCandidateKeyIndices();
+    for (const keyIndex of keyOrder) {
+      for (const model of models) {
         if (signal?.aborted) {
           throw new ExternalServiceError('Gemini request aborted by caller', {
             service: 'gemini-key-pool',
@@ -360,9 +439,9 @@ export class GeminiKeyPool {
           });
         }
 
-        const lease = this.acquire(model, triedKeys);
-        if (!lease) break;
-        triedKeys.add(lease.keyIndex);
+        if (!this.isKeyAvailable(keyIndex)) break;
+        const lease = this.acquireForKey(keyIndex, model);
+        if (!lease) continue;
 
         try {
           const value = await fn(lease.client, model, lease);
@@ -375,6 +454,9 @@ export class GeminiKeyPool {
 
           if (!classified.shouldFailover) {
             throw err;
+          }
+          if (classified.tier === 3) {
+            break;
           }
         }
       }

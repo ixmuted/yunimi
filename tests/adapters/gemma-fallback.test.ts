@@ -6,7 +6,7 @@ import {
   sanitizeToolParameters,
   stripGemmaGhostThoughts,
 } from '../../src/adapters/gemini/interactions.adapter.js';
-import { MODELS, resolveWireThinkingLevel } from '../../src/config/models.config.js';
+import { DEFAULT_CHAT_FALLBACK_CHAIN, GEMINI_REQUIRED_FALLBACK_CHAIN, MODELS, resolveWireThinkingLevel } from '../../src/config/models.config.js';
 import { GEMINI_SAFETY_SETTINGS } from '../../src/config/safety.config.js';
 
 describe('Gemma 4 Fallback & Interactions Payload', () => {
@@ -14,6 +14,8 @@ describe('Gemma 4 Fallback & Interactions Payload', () => {
     expect(MODELS.PRIMARY).toBe('gemini-4-hydrogen');
     expect(MODELS.GEMMA_31B).toBe('gemma-4-31b-it');
     expect(MODELS.GEMMA_26B).toBe('gemma-4-26b-a4b-it');
+    expect(DEFAULT_CHAT_FALLBACK_CHAIN).toEqual(['gemma-4-31b-it', 'gemma-4-26b-a4b-it']);
+    expect(GEMINI_REQUIRED_FALLBACK_CHAIN).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
     expect(resolveWireThinkingLevel('gemini-4-hydrogen', 'low')).toBe('low');
     expect(resolveWireThinkingLevel('gemma-4-31b-it', 'low')).toBe('minimal');
     expect(resolveWireThinkingLevel('gemma-4-26b-a4b-it', 'low')).toBe('minimal');

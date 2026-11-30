@@ -13,7 +13,12 @@ import { createMemorySystem } from './bootstrap/memory.factory.js';
 import { createRepositories } from './bootstrap/repositories.factory.js';
 import { createToolSystem } from './bootstrap/tools.factory.js';
 import { loadEnv, parseOwnerGuildIds } from './config/env.schema.js';
-import { MODELS, type ChatModelId } from './config/models.config.js';
+import {
+  DEFAULT_CHAT_FALLBACK_CHAIN,
+  DISABLED_CHAT_MODELS,
+  MODELS,
+  type ChatModelId,
+} from './config/models.config.js';
 import { ToolLoopOrchestrator } from './core/agent/tool-loop.orchestrator.js';
 import { MediaRouterService } from './core/conversation/media-router.service.js';
 import { PromptAssembler } from './core/conversation/prompt-assembler.js';
@@ -78,13 +83,20 @@ function buildChatFallbackChain(
     MODELS.GEMMA_31B,
     MODELS.GEMMA_26B,
   ]);
-  const chain: ChatModelId[] = [primary];
+  const chain: ChatModelId[] = [];
+  if (valid.has(primary) && !DISABLED_CHAT_MODELS.has(primary)) {
+    chain.push(primary);
+  }
   for (const m of fallbacks) {
-    if (valid.has(m) && !chain.includes(m as ChatModelId)) {
+    if (
+      valid.has(m) &&
+      !DISABLED_CHAT_MODELS.has(m as ChatModelId) &&
+      !chain.includes(m as ChatModelId)
+    ) {
       chain.push(m as ChatModelId);
     }
   }
-  return chain;
+  return chain.length > 0 ? chain : [...DEFAULT_CHAT_FALLBACK_CHAIN];
 }
 
 async function bootstrap(): Promise<void> {
@@ -115,6 +127,7 @@ async function bootstrap(): Promise<void> {
   const budgetGuard = new BudgetGuardService(repos.usageFlusher, repos.quotaRepo, env.MONTHLY_BUDGET_USD);
 
   const chatChain = buildChatFallbackChain(env.PRIMARY_CHAT_MODEL, env.CHAT_FALLBACK_MODELS);
+  const activePrimaryChatModel = chatChain[0] ?? MODELS.GEMMA_31B;
   const llmAdapter = new GeminiInteractionsAdapter(geminiKeyPool, chatChain);
   const decisionAdapter = new GeminiDecisionsAdapter(geminiKeyPool);
   const filesAdapter = new GeminiFilesAdapter(primaryGeminiClient);
@@ -131,7 +144,7 @@ async function bootstrap(): Promise<void> {
     discordClient,
     llmAdapter,
     filesAdapter,
-    primaryChatModel: env.PRIMARY_CHAT_MODEL,
+    primaryChatModel: activePrimaryChatModel,
     giphyApiKey: env.GIPHY_API_KEY,
     memoryService: mem.memoryService,
     guildMemoryService: mem.guildMemoryService,
@@ -151,7 +164,7 @@ async function bootstrap(): Promise<void> {
   const orchestrator = new MessageOrchestrator({
     systemPrompt: ownerSystemPrompt,
     normalSystemPrompt,
-    primaryChatModel: env.PRIMARY_CHAT_MODEL,
+    primaryChatModel: activePrimaryChatModel,
     ownerGuildId: ownerGuildIds,
     enableGoogleSearch: env.ENABLE_GOOGLE_SEARCH,
     enableFileSearch: env.ENABLE_FILE_SEARCH,

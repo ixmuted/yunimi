@@ -48,10 +48,10 @@ export const envSchema = z
         'gemma-4-31b-it',
         'gemma-4-26b-a4b-it',
       ])
-      .default('gemini-4-hydrogen'),
+      .default('gemma-4-31b-it'),
     CHAT_FALLBACK_MODELS: z
       .string()
-      .default('gemini-3.5-flash-lite,gemma-4-31b-it,gemma-4-26b-a4b-it')
+      .default('gemma-4-26b-a4b-it')
       .transform((v) =>
         v
           .split(',')

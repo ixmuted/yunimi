@@ -87,6 +87,8 @@ export type LlmStreamEvent =
 
 export interface LlmCreateParams {
   model?: ModelId;
+  /** Optional explicit fallback chain (e.g. GEMINI_REQUIRED_FALLBACK_CHAIN for SummaryService). */
+  fallbackChain?: readonly ModelId[];
   systemInstruction: string;
   input: LlmTurnMessage[];
   /** Full rolling turns used if a cross-model fallback must retry stateless without previousInteractionId. */

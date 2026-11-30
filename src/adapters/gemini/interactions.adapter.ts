@@ -1,6 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
 import {
   DEFAULT_CHAT_FALLBACK_CHAIN,
+  DISABLED_CHAT_MODELS,
   MODELS,
   isGemmaModel,
   type ChatModelId,
@@ -58,30 +59,52 @@ export class GeminiInteractionsAdapter implements ILlmPort {
       fallbackChain.length > 0 ? fallbackChain : DEFAULT_CHAT_FALLBACK_CHAIN;
   }
 
-  private resolveModelOrder(requested?: ModelId): ModelId[] {
-    const first = requested ?? this.fallbackChain[0] ?? MODELS.PRIMARY;
-    const order: ModelId[] = [first];
-    for (const fb of this.fallbackChain) {
+  private resolveModelOrder(
+    requested?: ModelId,
+    overrideChain?: readonly ModelId[],
+  ): ModelId[] {
+    if (overrideChain && overrideChain.length > 0) {
+      const order: ModelId[] = [];
+      if (requested && overrideChain.includes(requested)) {
+        order.push(requested);
+      } else if (requested) {
+        order.push(requested);
+      }
+      for (const m of overrideChain) {
+        if (!order.includes(m)) order.push(m);
+      }
+      return order;
+    }
+
+    const baseChain = this.fallbackChain;
+    const order: ModelId[] = [];
+    if (
+      requested &&
+      (baseChain.includes(requested as ChatModelId) || !DISABLED_CHAT_MODELS.has(requested))
+    ) {
+      order.push(requested);
+    }
+    for (const fb of baseChain) {
       if (!order.includes(fb)) order.push(fb);
     }
-    return order;
+    return order.length > 0 ? order : [MODELS.GEMMA_31B];
   }
 
   async createInteraction(params: LlmCreateParams): Promise<LlmInteractionResult> {
-    const models = this.resolveModelOrder(params.model);
+    const models = this.resolveModelOrder(params.model, params.fallbackChain);
     let lastError: unknown;
 
-    for (let i = 0; i < models.length; i++) {
-      const targetModel = models[i]!;
-      const isModelFallback = i > 0;
-      const triedKeys = new Set<number>();
+    const keyOrder = this.pool.getCandidateKeyIndices();
+    for (let k = 0; k < keyOrder.length; k++) {
+      const keyIndex = keyOrder[k]!;
+      const isKeyFallback = k > 0;
 
-      while (triedKeys.size < this.pool.size) {
-        const lease = this.pool.acquire(targetModel, triedKeys);
-        if (!lease) break;
-        triedKeys.add(lease.keyIndex);
-
-        const isKeyFallback = triedKeys.size > 1;
+      for (let i = 0; i < models.length; i++) {
+        if (!this.pool.isKeyAvailable(keyIndex)) break;
+        const targetModel = models[i]!;
+        const isModelFallback = i > 0;
+        const lease = this.pool.acquireForKey(keyIndex, targetModel);
+        if (!lease) continue;
         const payload = buildModelAwareInteractionPayload(params, targetModel, false, {
           stateless: (isModelFallback || isKeyFallback) && Boolean(params.previousInteractionId),
         });
@@ -156,7 +179,6 @@ export class GeminiInteractionsAdapter implements ILlmPort {
           if (!poolAction.shouldFailover) {
             throw classified;
           }
-          // Continue trying remaining healthy keys on this model; if none left, loop steps to next model
           logger.warn(
             {
               model: targetModel,
@@ -166,6 +188,9 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             },
             'Key failed on interaction; rotating key/model',
           );
+          if (poolAction.tier === 3) {
+            break;
+          }
         }
       }
     }
@@ -182,20 +207,20 @@ export class GeminiInteractionsAdapter implements ILlmPort {
   }
 
   async *streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent> {
-    const models = this.resolveModelOrder(params.model);
+    const models = this.resolveModelOrder(params.model, params.fallbackChain);
     let lastError: unknown;
 
-    for (let i = 0; i < models.length; i++) {
-      const targetModel = models[i]!;
-      const isModelFallback = i > 0;
-      const triedKeys = new Set<number>();
+    const keyOrder = this.pool.getCandidateKeyIndices();
+    for (let k = 0; k < keyOrder.length; k++) {
+      const keyIndex = keyOrder[k]!;
+      const isKeyFallback = k > 0;
 
-      while (triedKeys.size < this.pool.size) {
-        const lease = this.pool.acquire(targetModel, triedKeys);
-        if (!lease) break;
-        triedKeys.add(lease.keyIndex);
-
-        const isKeyFallback = triedKeys.size > 1;
+      for (let i = 0; i < models.length; i++) {
+        if (!this.pool.isKeyAvailable(keyIndex)) break;
+        const targetModel = models[i]!;
+        const isModelFallback = i > 0;
+        const lease = this.pool.acquireForKey(keyIndex, targetModel);
+        if (!lease) continue;
         const payload = buildModelAwareInteractionPayload(params, targetModel, true, {
           stateless: (isModelFallback || isKeyFallback) && Boolean(params.previousInteractionId),
         });
@@ -221,6 +246,9 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             },
             'Stream open failed; rotating key/model',
           );
+          if (poolAction.tier === 3) {
+            break;
+          }
           continue;
         }
 
@@ -448,7 +476,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
 
   async deleteInteraction(interactionId: string): Promise<void> {
     try {
-      await this.pool.executeSingleModel(MODELS.PRIMARY, (client) =>
+      await this.pool.executeSingleModel(MODELS.GEMMA_31B, (client) =>
         getRawInteractions(client).delete(interactionId),
       );
     } catch (err) {

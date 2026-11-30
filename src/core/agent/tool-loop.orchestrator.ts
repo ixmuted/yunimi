@@ -80,14 +80,14 @@ export class ToolLoopOrchestrator {
       outputTokens: 0,
     };
     let toolCallsExecuted = 0;
-    let modelUsed: ModelId = params.model ?? MODELS.PRIMARY;
+    let modelUsed: ModelId = params.model ?? MODELS.GEMMA_31B;
 
     const maxSteps = LIMITS.CONCURRENCY.MAX_TOOL_ITERATIONS;
     const maxTotalCalls = LIMITS.CONCURRENCY.MAX_TOOL_CALLS_PER_TURN;
     for (let step = 0; step <= maxSteps; step++) {
       const isFinalSynthesisStep = step === maxSteps || toolCallsExecuted >= maxTotalCalls;
       const createParams: LlmCreateParams = {
-        model: params.model ?? MODELS.PRIMARY,
+        model: params.model ?? MODELS.GEMMA_31B,
         systemInstruction: params.systemInstruction,
         input: currentInput,
         statelessFallbackInput: statelessHistory,

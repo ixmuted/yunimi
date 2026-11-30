@@ -1,4 +1,9 @@
-import { FORCED_THINKING_LEVEL, MODELS, type ModelId } from '../../config/models.config.js';
+import {
+  FORCED_THINKING_LEVEL,
+  GEMINI_REQUIRED_FALLBACK_CHAIN,
+  MODELS,
+  type ModelId,
+} from '../../config/models.config.js';
 import { GEMINI_SAFETY_SETTINGS } from '../../config/safety.config.js';
 import { logger } from '../../shared/logger.js';
 import type {
@@ -293,6 +298,7 @@ export class SummaryService {
       // run together (and if it falls back to Gemma 4, 0 custom tools allow google_search grounding).
       const res = await this.llm.createInteraction({
         model: MODELS.PRIMARY,
+        fallbackChain: GEMINI_REQUIRED_FALLBACK_CHAIN,
         systemInstruction: buildSystemInstruction(opts.mode),
         input: [{ role: 'user', parts }],
         enableUrlContext: true,
@@ -360,6 +366,7 @@ export class SummaryService {
 
       const res = await this.llm.createInteraction({
         model: this.model,
+        fallbackChain: GEMINI_REQUIRED_FALLBACK_CHAIN,
         systemInstruction: buildSystemInstruction(mode),
         input: [{ role: 'user', parts }],
         statelessFallbackInput: [

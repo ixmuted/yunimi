@@ -3,7 +3,7 @@ import { DiscordActionsAdapter } from '../adapters/discord/discord-actions.adapt
 import type { GeminiFilesAdapter } from '../adapters/gemini/files.adapter.js';
 import type { GeminiInteractionsAdapter } from '../adapters/gemini/interactions.adapter.js';
 import { MediaSearchAdapter } from '../adapters/http/media-search.adapter.js';
-import type { ChatModelId } from '../config/models.config.js';
+import { MODELS, type ChatModelId } from '../config/models.config.js';
 import { DiscordInfoCapabilityPack } from '../core/agent/tools/packs/discord-info.pack.js';
 import { DiscordMsgCapabilityPack } from '../core/agent/tools/packs/discord-msg.pack.js';
 import { MediaFindCapabilityPack } from '../core/agent/tools/packs/media-find.pack.js';
@@ -43,7 +43,7 @@ export function createToolSystem(deps: ToolSystemDeps): {
     discordActions,
     deps.llmAdapter,
     deps.filesAdapter,
-    deps.primaryChatModel,
+    MODELS.PRIMARY,
   );
 
   const toolRegistry = new ToolRegistry()
