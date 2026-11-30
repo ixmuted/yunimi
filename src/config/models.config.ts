@@ -1,5 +1,6 @@
 export const MODELS = {
   PRIMARY: 'gemini-4-hydrogen',
+  FLASH_LITE: 'gemini-3.5-flash-lite',
   GEMMA_31B: 'gemma-4-31b-it',
   GEMMA_26B: 'gemma-4-26b-a4b-it',
   DECISION: 'gemini-decision-1',
@@ -9,11 +10,13 @@ export const MODELS = {
 export type ModelId = (typeof MODELS)[keyof typeof MODELS];
 export type ChatModelId =
   | typeof MODELS.PRIMARY
+  | typeof MODELS.FLASH_LITE
   | typeof MODELS.GEMMA_31B
   | typeof MODELS.GEMMA_26B;
 
 export const DEFAULT_CHAT_FALLBACK_CHAIN: readonly ChatModelId[] = [
   MODELS.PRIMARY,
+  MODELS.FLASH_LITE,
   MODELS.GEMMA_31B,
   MODELS.GEMMA_26B,
 ] as const;
@@ -55,6 +58,11 @@ export const MODEL_PRICING: Readonly<Record<ModelId, ModelPricingRate>> = {
     inputPer1M: 1.5,
     cachedInputPer1M: 0.075,
     outputPer1M: 7.5,
+  },
+  [MODELS.FLASH_LITE]: {
+    inputPer1M: 0.3,
+    cachedInputPer1M: 0.03,
+    outputPer1M: 2.5,
   },
   [MODELS.GEMMA_31B]: {
     inputPer1M: 0,

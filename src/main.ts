@@ -100,7 +100,12 @@ function buildChatFallbackChain(
   primary: ChatModelId,
   fallbacks: readonly string[],
 ): ChatModelId[] {
-  const valid = new Set<string>([MODELS.PRIMARY, MODELS.GEMMA_31B, MODELS.GEMMA_26B]);
+  const valid = new Set<string>([
+    MODELS.PRIMARY,
+    MODELS.FLASH_LITE,
+    MODELS.GEMMA_31B,
+    MODELS.GEMMA_26B,
+  ]);
   const chain: ChatModelId[] = [primary];
   for (const m of fallbacks) {
     if (valid.has(m) && !chain.includes(m as ChatModelId)) {
