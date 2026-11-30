@@ -1,0 +1,420 @@
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ChannelSelectMenuBuilder,
+  ChannelType,
+  ContainerBuilder,
+  SectionBuilder,
+  TextDisplayBuilder,
+  type ChatInputCommandInteraction,
+  type MessageActionRowComponentBuilder,
+} from 'discord.js';
+import { buildConversationKey } from '../../../../core/pipeline/message-orchestrator.js';
+import { formatUtcResetCountdown } from '../../../../shared/date.helpers.js';
+import { truncateText } from '../../../../shared/text.helpers.js';
+import type { MemoryContext } from '../../../../core/ports/memory.port.js';
+import { assertManageGuild } from '../../../../shared/discord.helpers.js';
+import { YUNIMI_ACCENT_COLOR, v2EphemeralFlags } from '../../../../shared/ui.helpers.js';
+import {
+  SETTINGS_CUSTOM_IDS,
+  buildNavRow,
+  divider,
+  panelAutoDeleter,
+  toggleBtn,
+  type SettingsUiDeps,
+} from './settings.helpers.js';
+
+export function renderMainSettingsHub(canManageGuild: boolean): ContainerBuilder {
+  const container = new ContainerBuilder()
+    .setAccentColor(YUNIMI_ACCENT_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        '### Yunimi Settings\nPick a panel below. All changes save automatically.',
+      ),
+    )
+    .addSeparatorComponents(divider())
+    .addSectionComponents(
+      new SectionBuilder()
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(
+            '**User Settings**\nReply style, continuous reply, persona, and unified memory.',
+          ),
+        )
+        .setButtonAccessory(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.NAV_USER_P1)
+            .setLabel('Open ›')
+            .setStyle(ButtonStyle.Primary),
+        ),
+    );
+
+  if (canManageGuild) {
+    container
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Server Settings**\nServer style, override, channels, and unified server memory.',
+            ),
+          )
+          .setButtonAccessory(
+            new ButtonBuilder()
+              .setCustomId(SETTINGS_CUSTOM_IDS.NAV_SERVER_P1)
+              .setLabel('Open ›')
+              .setStyle(ButtonStyle.Secondary),
+          ),
+      );
+  }
+
+  container
+    .addSeparatorComponents(divider())
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent('-# Auto-closes after 5 min of inactivity.'),
+    );
+
+  return container;
+}
+
+export async function renderUserSettingsPage(
+  page: 1 | 2,
+  userId: string,
+  guildId: string | null,
+  deps: SettingsUiDeps,
+  opts: { confirmClear?: boolean; statusNote?: string } = {},
+): Promise<ContainerBuilder> {
+  const [user, guild, quota] = await Promise.all([
+    deps.settingsService.getUserSettings(userId),
+    guildId ? deps.settingsService.getGuildSettings(guildId) : Promise.resolve(null),
+    deps.quotaService.getStatus(userId, null),
+  ]);
+
+  const crossOn = Boolean(user.crossContextEnabled);
+  const lockedByServer = Boolean(guild?.serverOverride && !crossOn);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(YUNIMI_ACCENT_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### User Settings  •  ${page === 1 ? 'Style & Behavior' : 'Memory & Data'}`,
+      ),
+    )
+    .addSeparatorComponents(divider());
+
+  if (page === 1) {
+    const persLabel = user.customPersonality
+      ? truncateText(user.customPersonality, 60)
+      : 'Default';
+
+    container
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Reply Style**${lockedByServer ? ' *(server override active)*' : ''}\nStandard sends clean chat text; Card wraps replies in a green box.`,
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_FMT_TEXT)
+            .setLabel('Standard')
+            .setStyle(user.responseFormat === 'text' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_FMT_V2)
+            .setLabel('Card')
+            .setStyle(
+              user.responseFormat === 'v2_card' ? ButtonStyle.Primary : ButtonStyle.Secondary,
+            ),
+        ),
+      )
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Continuous Reply**\nChat without pinging `@Yunimi` in allowed channels.',
+            ),
+          )
+          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_CONT_TOGGLE, user.continuousReply)),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Timezone & Persona**\nTZ: \`${user.timezone}\`  •  Persona: \`${persLabel}\``,
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_TZ_OPEN)
+            .setLabel('Timezone')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_OPEN)
+            .setLabel('Persona')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_CLEAR)
+            .setLabel('Reset Persona')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!user.customPersonality),
+        ),
+      );
+  } else {
+    const resetText = formatUtcResetCountdown();
+    const unifiedMemOn = Boolean(user.memoryEnabled);
+    const memCtx: MemoryContext = guildId
+      ? { kind: 'guild', userId, guildId }
+      : { kind: 'dm', userId };
+    const histKey = unifiedMemOn ? `user:${userId}` : `dm:${userId}`;
+
+    const [recentHist, profile, facts] = await Promise.all([
+      deps.conversationRepo.getRecent(histKey, 1).catch(() => []),
+      deps.memoryService ? deps.memoryService.getOrLoadProfile(userId).catch(() => null) : Promise.resolve(null),
+      deps.memoryService ? deps.memoryService.listVisibleFacts(memCtx).catch(() => []) : Promise.resolve([]),
+    ]);
+    const hasHistory = recentHist.length > 0;
+    const hasMemory = Boolean(profile?.card || facts.length > 0);
+    const hasAnyData = hasHistory || hasMemory;
+
+    container
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Memory**\nRemember your profile, facts & chat history across servers and DMs (keeps your personal style).',
+            ),
+          )
+          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE, unifiedMemOn)),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Daily Quota**\nToday: **${quota.userUsed.toLocaleString('en-US')} / ${quota.userLimit.toLocaleString('en-US')}** msgs • Resets in ${resetText}`,
+        ),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          `**Your Data**\nSaved facts: **${facts.length}**  •  History: **${hasHistory ? 'Available' : 'Empty'}**`,
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_MEM_VIEW)
+            .setLabel('View Memory')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasMemory),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_DOWNLOAD_HIST)
+            .setLabel('Download')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasHistory),
+          new ButtonBuilder()
+            .setCustomId(
+              opts.confirmClear
+                ? SETTINGS_CUSTOM_IDS.USER_CLEAR_CONFIRM
+                : SETTINGS_CUSTOM_IDS.USER_CLEAR_ASK,
+            )
+            .setLabel(opts.confirmClear ? 'Confirm Clear All' : 'Clear Data')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!hasAnyData),
+        ),
+      );
+  }
+
+  if (opts.statusNote) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${opts.statusNote}`));
+  }
+
+  container.addSeparatorComponents(divider()).addActionRowComponents(buildNavRow('user', page));
+  return container;
+}
+
+export async function renderServerSettingsPage(
+  page: 1 | 2,
+  guildId: string,
+  channelId: string,
+  userId: string,
+  deps: SettingsUiDeps,
+  opts: { confirmClear?: boolean; statusNote?: string } = {},
+): Promise<ContainerBuilder> {
+  const [guild, quota] = await Promise.all([
+    deps.settingsService.getGuildSettings(guildId),
+    deps.quotaService.getStatus(userId, guildId),
+  ]);
+
+  const container = new ContainerBuilder()
+    .setAccentColor(YUNIMI_ACCENT_COLOR)
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(
+        `### Server Settings  •  ${page === 1 ? 'Style & Persona' : 'Channels & Memory'}`,
+      ),
+    )
+    .addSeparatorComponents(divider());
+
+  if (page === 1) {
+    const persLabel = guild.customPersonality
+      ? truncateText(guild.customPersonality, 60)
+      : 'Default';
+
+    container
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          '**Reply Style**\nDefault format for this server (Standard chat text or Card box).',
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_FMT_TEXT)
+            .setLabel('Standard')
+            .setStyle(guild.responseFormat === 'text' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_FMT_V2)
+            .setLabel('Card')
+            .setStyle(
+              guild.responseFormat === 'v2_card' ? ButtonStyle.Primary : ButtonStyle.Secondary,
+            ),
+        ),
+      )
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Server Override**\nApply this server’s style & persona to members (unless they enable Cross-Context).',
+            ),
+          )
+          .setButtonAccessory(
+            toggleBtn(SETTINGS_CUSTOM_IDS.SERVER_OVERRIDE_TOGGLE, guild.serverOverride),
+          ),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(`**Server Persona**\nCurrent: \`${persLabel}\``),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_OPEN)
+            .setLabel(guild.customPersonality ? 'Edit Persona' : 'Set Persona')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_PERS_CLEAR)
+            .setLabel('Reset Persona')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!guild.customPersonality),
+        ),
+      );
+  } else {
+    const resetText = formatUtcResetCountdown();
+    const thisChannelAuto = guild.continuousChannels.includes(channelId);
+    const serverMemOn = Boolean(guild.serverMemoryEnabled);
+    const allowedText =
+      guild.allowedChannels.length > 0
+        ? guild.allowedChannels.map((id) => `<#${id}>`).join(', ')
+        : 'All channels';
+    const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
+    const isOwnerServer = Boolean(deps.ownerGuildIds?.has(guildId));
+    const [recentHist, guildDoc, mediaQuota] = await Promise.all([
+      deps.conversationRepo.getRecent(convKey, 1).catch(() => []),
+      deps.guildMemoryService ? deps.guildMemoryService.getGuildDoc(guildId).catch(() => null) : Promise.resolve(null),
+      isOwnerServer ? deps.quotaService.getMediaStatus(guildId).catch(() => null) : Promise.resolve(null),
+    ]);
+    const hasHistory = recentHist.length > 0;
+    const hasServerMem = Boolean(guildDoc?.card || (guildDoc?.facts?.length ?? 0) > 0);
+    const hasAnyData = hasHistory || hasServerMem;
+
+    container
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              `**This Channel Auto-Reply** (<#${channelId}>)\nReply to everyone here without pings • Allowed: ${allowedText}`,
+            ),
+          )
+          .setButtonAccessory(
+            toggleBtn(SETTINGS_CUSTOM_IDS.SERVER_TOGGLE_THIS_CONT_CH, thisChannelAuto),
+          ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ChannelSelectMenuBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_ALLOWED_CH)
+            .setPlaceholder('Allowed channels')
+            .setMinValues(0)
+            .setMaxValues(10)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.PublicThread),
+        ),
+      )
+      .addSeparatorComponents(divider())
+      .addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(
+            new TextDisplayBuilder().setContent(
+              '**Server Memory**\nUnified server-wide shared history, server facts, roles & social context (DMs stay private).',
+            ),
+          )
+          .setButtonAccessory(toggleBtn(SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE, serverMemOn)),
+      )
+      .addSeparatorComponents(divider())
+      .addTextDisplayComponents(
+        new TextDisplayBuilder().setContent(
+          mediaQuota
+            ? `**Data & Quota**\n250 msgs/day per user • GIFs & Memes: **${mediaQuota.used.toLocaleString('en-US')} / ${mediaQuota.limit.toLocaleString('en-US')}** • Resets in ${resetText}`
+            : `**Data & Quota**\n250 msgs/day per user • Resets in ${resetText}`,
+        ),
+      )
+      .addActionRowComponents(
+        new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_MEM_VIEW)
+            .setLabel('View Memory')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasServerMem),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_DOWNLOAD_HIST)
+            .setLabel('Download')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(!hasHistory),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.SERVER_ALL_CH)
+            .setLabel('Allow All')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(guild.allowedChannels.length === 0),
+          new ButtonBuilder()
+            .setCustomId(
+              opts.confirmClear
+                ? SETTINGS_CUSTOM_IDS.SERVER_CLEAR_CONFIRM
+                : SETTINGS_CUSTOM_IDS.SERVER_CLEAR_ASK,
+            )
+            .setLabel(opts.confirmClear ? 'Confirm Clear' : 'Clear Data')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(!hasAnyData),
+        ),
+      );
+  }
+
+  if (opts.statusNote) {
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`-# ${opts.statusNote}`));
+  }
+
+  container.addSeparatorComponents(divider()).addActionRowComponents(buildNavRow('server', page));
+  return container;
+}
+
+export async function replyWithMainSettingsHub(
+  interaction: ChatInputCommandInteraction,
+  _deps: SettingsUiDeps,
+): Promise<void> {
+  const canManage = Boolean(interaction.guildId && assertManageGuild(interaction));
+  await interaction.reply({
+    flags: v2EphemeralFlags(),
+    components: [renderMainSettingsHub(canManage)],
+  });
+  panelAutoDeleter.touch(`${interaction.user.id}:${interaction.channelId}`, () =>
+    interaction.deleteReply(),
+  );
+}

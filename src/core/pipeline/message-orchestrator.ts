@@ -2,9 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { LIMITS } from '../../config/limits.config.js';
 import { MODELS, type ModelId } from '../../config/models.config.js';
 import {
-  BudgetExceededError,
   RateLimitError,
-  SafetyBlockedError,
   isSafetyError,
   toSafeUserError,
 } from '../../shared/errors.js';

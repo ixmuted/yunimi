@@ -14,7 +14,10 @@
     "test": "vitest run",
     "register-commands": "tsx scripts/register-commands.ts",
     "setup-indexes": "tsx scripts/setup-indexes.ts",
-    "smoke-test": "tsx scripts/smoke-test.ts"
+    "smoke-test": "tsx scripts/smoke-test.ts",
+    "lint": "biome lint --diagnostic-level=error src tests",
+    "lint:fix": "biome check --write src tests",
+    "format:check": "biome format src tests"
   },
   "dependencies": {
     "@discordjs/rest": "^2.5.0",
@@ -26,6 +29,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
     "@types/node": "^22.15.0",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",

@@ -12,7 +12,6 @@ import type {
 } from '../ports/memory.port.js';
 import { selectTopClusterFactIndices } from './centroid-index.js';
 import type { HotFactEntry, MemoryCacheRegistry } from './memory.caches.js';
-import { memoryMetrics } from './memory-metrics.js';
 import { clampExtractedScope } from './partitioned-hot-index.js';
 import { cosineFloat32, cosineInt8, MRL_FINE_DIMS, quantizeUnitVector } from './ranker.js';
 import { checkNeverStore } from './scope.policy.js';

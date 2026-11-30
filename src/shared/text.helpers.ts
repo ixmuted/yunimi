@@ -5,7 +5,7 @@ export function truncateText(text: string, maxLen: number): string {
 }
 
 export function sanitizeUserText(text: string): string {
-  return text.replace(/\u0000/g, '').trim();
+  return text.replaceAll('\0', '').trim();
 }
 
 export function escapeMarkdown(text: string): string {

@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PromptAssembler } from '../../src/core/conversation/prompt-assembler.js';
 import { createMemoryDeadline } from '../../src/core/memory/deadline.js';
-import { EpisodicService } from '../../src/core/memory/episodic.service.js';
-import { GuildMemoryService } from '../../src/core/memory/guild-memory.service.js';
 import { MemoryCacheRegistry } from '../../src/core/memory/memory.caches.js';
-import { MemoryService } from '../../src/core/memory/memory.service.js';
 import {
   buildContextDigest,
   clampExtractedScope,
@@ -14,11 +10,9 @@ import {
 } from '../../src/core/memory/partitioned-hot-index.js';
 import { PostReplyQueue } from '../../src/core/memory/post-reply-queue.js';
 import { ProfileCardService } from '../../src/core/memory/profile-card.service.js';
-import { MemoryReconciler } from '../../src/core/memory/reconciler.js';
 import { buildConversationKey } from '../../src/core/pipeline/message-orchestrator.js';
 import { EffectiveSettingsService } from '../../src/core/settings/effective-settings.service.js';
 import type {
-  IEmbeddingPort,
   IGuildMemoryRepository,
   IMemoryExtractorPort,
   IMemoryRepository,

@@ -45,8 +45,7 @@ export function parseReminderTime(raw: string, nowMs = Date.now()): Date | null 
     let totalMs = 0;
     const unitRe =
       /(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = unitRe.exec(relMatch[1])) !== null) {
+    for (const m of relMatch[1].matchAll(unitRe)) {
       const n = Number(m[1]);
       const unit = m[2]!.toLowerCase();
       if (unit.startsWith('s')) totalMs += n * 1_000;
