@@ -4,9 +4,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyPluginAsync } from 'fastify';
 import {
+  renderHelpPage,
   renderPrivacyPolicyPage,
   renderTermsOfServicePage,
-} from '../pages/legal.renderer.js';
+} from '../pages/legal/legal.renderer.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let cachedLogoSvg: Buffer | null | undefined;
@@ -48,6 +49,18 @@ function applyLegalSecurityHeaders(nonce: string): Record<string, string> {
 }
 
 export const legalRoute: FastifyPluginAsync = async (fastify) => {
+  fastify.get('/', async (_request, reply) => {
+    return reply.redirect('/help', 302);
+  });
+
+  fastify.get('/help', async (_request, reply) => {
+    const nonce = randomBytes(16).toString('base64');
+    return reply
+      .code(200)
+      .headers(applyLegalSecurityHeaders(nonce))
+      .send(renderHelpPage(nonce));
+  });
+
   fastify.get('/logo.svg', async (_request, reply) => {
     const svg = loadLogoSvg();
     if (!svg) {

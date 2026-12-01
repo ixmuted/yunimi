@@ -99,7 +99,10 @@ describe('HTTP legal routes (/privacy, /terms, /tos)', () => {
     expect(csp).toContain("style-src 'nonce-");
 
     const html = res.body;
-    expect(html).toContain('Privacy Policy — Yunimi');
+    expect(html).toContain('Privacy Policy - Yunimi');
+    expect(html).not.toContain('theme-toggle');
+    expect(html).toContain('-webkit-tap-highlight-color: transparent');
+    expect(html).toContain('data-reveal');
     expect(html).toContain('Minimal Fast Mode by default');
     expect(html).toContain('Privacy Lattice');
     expect(html).not.toMatch(/\sonclick=/i);
@@ -112,13 +115,24 @@ describe('HTTP legal routes (/privacy, /terms, /tos)', () => {
 
     const termsRes = await app.inject({ method: 'GET', url: '/terms' });
     expect(termsRes.statusCode).toBe(200);
-    expect(termsRes.body).toContain('Terms of Service — Yunimi');
+    expect(termsRes.body).toContain('Terms of Service - Yunimi');
     expect(termsRes.body).toContain('Server Override');
 
     const logoRes = await app.inject({ method: 'GET', url: '/logo.svg' });
     expect(logoRes.statusCode).toBe(200);
     expect(logoRes.headers['content-type']).toContain('image/svg+xml');
     expect(logoRes.body).toContain('<svg');
+
+    const rootRes = await app.inject({ method: 'GET', url: '/' });
+    expect(rootRes.statusCode).toBe(302);
+    expect(rootRes.headers.location).toBe('/help');
+
+    const helpRes = await app.inject({ method: 'GET', url: '/help' });
+    expect(helpRes.statusCode).toBe(200);
+    expect(helpRes.body).toContain('Help Center - Yunimi');
+    expect(helpRes.body).toContain('doc-hero-svg');
+    expect(helpRes.body).toContain('helpSearchInput');
+    expect(helpRes.body).not.toMatch(/\sonclick=/i);
 
     const tosRes = await app.inject({ method: 'GET', url: '/tos' });
     expect(tosRes.statusCode).toBe(301);
