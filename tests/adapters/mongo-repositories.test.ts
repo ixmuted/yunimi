@@ -32,8 +32,21 @@ describe('MongoDB repositories', () => {
     }));
     const deleteMany = vi.fn(async () => ({ deletedCount: 2 }));
 
+    const archiveDeleteMany = vi.fn(async () => ({ deletedCount: 0 }));
+    const archiveInsertOne = vi.fn(async () => ({}));
+    const archiveFind = vi.fn(() => ({
+      sort: () => ({ limit: () => ({ next: async () => null }) }),
+    }));
     const repo = new MongoConversationRepository(
-      createMockMongo({ conversations: { updateOne, findOne, deleteMany } }),
+      createMockMongo({
+        conversations: { updateOne, findOne, deleteMany },
+        conversation_archive: {
+          find: archiveFind,
+          insertOne: archiveInsertOne,
+          updateOne: vi.fn(async () => ({ modifiedCount: 1 })),
+          deleteMany: archiveDeleteMany,
+        },
+      }),
     );
     await repo.append('guild:g1:shared', [{ role: 'user', content: 'hi', timestamp: new Date() }], 10);
     expect(updateOne).toHaveBeenCalledTimes(1);

@@ -51,7 +51,7 @@ export const PRIVACY_FLOW_NODES: readonly LegalFlowNode[] = [
     tint: 'kraft',
     kicker: 'Step 03 • Lifecycle',
     title: 'Auto-TTL & Instant Wipe',
-    subtitle: 'History expires after 30 days, recaps after 10 days, or everything is purged instantly via /settings.',
+    subtitle: 'Chat history is saved until you clear it via /settings; recaps expire after 10 days.',
   },
 ];
 
@@ -121,7 +121,7 @@ export const PRIVACY_SECTIONS: readonly LegalSection[] = [
         <table class="doc-table">
           <thead><tr><th>Data</th><th>How long it is kept</th></tr></thead>
           <tbody>
-            <tr><td><strong>Rolling chat history</strong></td><td>Capped to the latest 10 messages per conversation and automatically expired after <strong>30 days</strong> of inactivity.</td></tr>
+            <tr><td><strong>Chat history archive</strong></td><td>Saved permanently for full user &amp; server export (LLM context still uses only the latest 5–10 messages) until you clear it via <code>/settings</code>.</td></tr>
             <tr><td><strong>Episodic session recaps</strong></td><td>Automatically purged after <strong>10 days</strong> via MongoDB TTL index.</td></tr>
             <tr><td><strong>Temporary media uploads</strong></td><td>Gemini Files API references expire automatically (cache TTL 47 hours), and large summary text uploads are deleted immediately after processing.</td></tr>
             <tr><td><strong>Opt-in Memory &amp; settings</strong></td><td>Kept until you turn them off, forget individual facts, or click <strong>Clear Data</strong> in <code class="inline-code">/settings</code>.</td></tr>

@@ -129,6 +129,16 @@ export interface AsyncJobRecord {
   updatedAt: Date;
 }
 
+export interface ConversationScope {
+  scopeType: 'user' | 'guild';
+  scopeId: string;
+}
+
+export interface ArchivedConversationMessage extends ConversationMessage {
+  conversationKey: string;
+  channelId?: string;
+}
+
 export interface IConversationRepository {
   getRecent(key: string, limit?: number): Promise<ConversationMessage[]>;
   append(
@@ -138,6 +148,8 @@ export interface IConversationRepository {
   ): Promise<void>;
   clear(key: string): Promise<void>;
   clearByPrefix(prefix: string): Promise<number>;
+  hasHistory?(scope: ConversationScope): Promise<boolean>;
+  streamArchive?(scope: ConversationScope): AsyncIterable<ArchivedConversationMessage>;
 }
 
 export interface IUserRepository {

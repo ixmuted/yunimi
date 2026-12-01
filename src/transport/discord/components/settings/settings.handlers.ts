@@ -12,8 +12,8 @@ import {
   type ModalSubmitInteraction,
 } from 'discord.js';
 import { LIMITS } from '../../../../config/limits.config.js';
-import { buildConversationKey } from '../../../../core/pipeline/message-orchestrator.js';
 import type { MemoryContext } from '../../../../core/ports/memory.port.js';
+import type { ArchivedConversationMessage } from '../../../../core/ports/storage.port.js';
 import { isValidIanaTimezone } from '../../../../shared/date.helpers.js';
 import { assertManageGuild } from '../../../../shared/discord.helpers.js';
 import { truncateText } from '../../../../shared/text.helpers.js';
@@ -25,8 +25,8 @@ import {
 import {
   MAX_PERSONALITY_CHARS,
   SETTINGS_CUSTOM_IDS,
+  buildStreamingHistoryExport,
   downloadCooldowns,
-  formatHistoryExport,
   panelAutoDeleter,
   type SettingsUiDeps,
 } from './settings.helpers.js';
@@ -221,24 +221,36 @@ export async function handleSettingsButton(
       return;
     }
     downloadCooldowns.set(userId, Date.now());
-    const user = await deps.settingsService.getUserSettings(userId);
-    const key = user.crossContextEnabled ? `user:${userId}` : `dm:${userId}`;
-    const messages = await deps.conversationRepo.getRecent(key, LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
-    if (messages.length === 0) {
-      await interaction.update({
-        components: [
-          await renderUserSettingsPage(2, userId, guildId, deps, {
-            statusNote: 'No recent history to export.',
-          }),
-        ],
-      });
+    await interaction.deferReply({ ephemeral: true });
+
+    const stream: AsyncIterable<ArchivedConversationMessage> = deps.conversationRepo.streamArchive
+      ? deps.conversationRepo.streamArchive({ scopeType: 'user', scopeId: userId })
+      : (async function* () {
+          const [dmMsgs, crossMsgs] = await Promise.all([
+            deps.conversationRepo.getRecent(`dm:${userId}`, LIMITS.CONTEXT.MAX_RECENT_MESSAGES),
+            deps.conversationRepo.getRecent(`user:${userId}`, LIMITS.CONTEXT.MAX_RECENT_MESSAGES),
+          ]);
+          for (const m of dmMsgs) yield { ...m, conversationKey: `dm:${userId}` };
+          for (const m of crossMsgs) yield { ...m, conversationKey: `user:${userId}` };
+        })();
+
+    const exported = await buildStreamingHistoryExport(stream, {
+      title: `User ${interaction.user.username}`,
+      baseFileName: 'yunimi-history',
+      resolveChannelLabel: (msg) =>
+        msg.conversationKey.startsWith('user:') ? 'Cross-Server' : 'DM',
+    });
+
+    if (exported.files.length === 0) {
+      await interaction.editReply({ content: 'No saved chat history found to export.' });
       return;
     }
-    const buf = formatHistoryExport(interaction.user.username, messages);
-    await interaction.reply({
-      content: `Exported ${messages.length} recent message(s).`,
-      files: [new AttachmentBuilder(buf, { name: 'yunimi-history.txt' })],
-      ephemeral: true,
+
+    const sizeNote = exported.compressed ? ' (gzip compressed for large archive)' : '';
+    const capNote = exported.truncated ? ' — safety size cap reached.' : '';
+    await interaction.editReply({
+      content: `Exported **${exported.messageCount.toLocaleString('en-US')}** message(s) across your entire saved history${sizeNote}${capNote}`,
+      files: exported.files.map((f) => new AttachmentBuilder(f.buffer, { name: f.name })),
     });
     return;
   }
@@ -455,30 +467,43 @@ export async function handleSettingsButton(
       return;
     }
     downloadCooldowns.set(`s:${userId}`, Date.now());
-    const guild = await deps.settingsService.getGuildSettings(guildId);
-    const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
-    const messages = await deps.conversationRepo.getRecent(
-      convKey,
-      LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
-    );
-    if (messages.length === 0) {
-      await interaction.update({
-        components: [
-          await renderServerSettingsPage(2, guildId, channelId, userId, deps, {
-            statusNote: 'No recent history to export.',
-          }),
-        ],
-      });
+    await interaction.deferReply({ ephemeral: true });
+
+    const serverName = interaction.guild?.name ?? guildId;
+    const safeSlug = serverName.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').slice(0, 40) || 'server';
+
+    const stream: AsyncIterable<ArchivedConversationMessage> = deps.conversationRepo.streamArchive
+      ? deps.conversationRepo.streamArchive({ scopeType: 'guild', scopeId: guildId })
+      : (async function* () {
+          const msgs = await deps.conversationRepo.getRecent(
+            `guild:${guildId}:channel:${channelId}`,
+            LIMITS.CONTEXT.MAX_RECENT_MESSAGES,
+          );
+          for (const m of msgs) {
+            yield { ...m, conversationKey: `guild:${guildId}:channel:${channelId}`, channelId };
+          }
+        })();
+
+    const exported = await buildStreamingHistoryExport(stream, {
+      title: `Entire Server — ${serverName}`,
+      baseFileName: `yunimi-${safeSlug}-history`,
+      resolveChannelLabel: (msg) => {
+        if (!msg.channelId) return 'Server Shared';
+        const ch = interaction.guild?.channels.cache.get(msg.channelId);
+        return ch?.name ? `#${ch.name}` : `#${msg.channelId}`;
+      },
+    });
+
+    if (exported.files.length === 0) {
+      await interaction.editReply({ content: 'No saved server chat history found to export.' });
       return;
     }
-    const label = guild.serverChatHistory
-      ? `Server (${interaction.guild?.name ?? guildId})`
-      : `Channel #${channelId}`;
-    const buf = formatHistoryExport(label, messages);
-    await interaction.reply({
-      content: `Exported ${messages.length} recent message(s).`,
-      files: [new AttachmentBuilder(buf, { name: 'yunimi-server-history.txt' })],
-      ephemeral: true,
+
+    const sizeNote = exported.compressed ? ' (gzip compressed for large archive)' : '';
+    const capNote = exported.truncated ? ' — safety size cap reached.' : '';
+    await interaction.editReply({
+      content: `Exported **${exported.messageCount.toLocaleString('en-US')}** message(s) across the entire server (**${serverName}**)${sizeNote}${capNote}`,
+      files: exported.files.map((f) => new AttachmentBuilder(f.buffer, { name: f.name })),
     });
     return;
   }

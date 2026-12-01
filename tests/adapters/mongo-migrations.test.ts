@@ -104,6 +104,12 @@ function createInMemoryMongoDb(seed: Record<string, Document[]> = {}) {
               items = items.slice(0, n);
               return cursor;
             },
+            batchSize(_n: number) {
+              return cursor;
+            },
+            async next() {
+              return items[0] ?? null;
+            },
             async toArray() {
               return items;
             },
@@ -161,6 +167,9 @@ function createInMemoryMongoDb(seed: Record<string, Document[]> = {}) {
           }
           return { matchedCount: 0, modifiedCount: 0 };
         },
+        async createIndex() { return 'ok'; },
+        async indexes() { return []; },
+        async dropIndex() { return 'ok'; },
         async deleteOne(filter: Document) {
           for (const [id, d] of map.entries()) {
             if (matchesFilter(d, filter)) {
@@ -219,15 +228,17 @@ describe('MongoMigrationRunner & Distributed Lock', () => {
     expect(dry.applied).toEqual([
       '001_backfill_schema_v2_defaults',
       '002_backfill_fast_mode_default',
+      '003_permanent_chat_history',
     ]);
     expect(store.get('users')?.get('u-legacy')?.fastMode).toBeUndefined();
     expect(store.get(MIGRATIONS_COLLECTION)?.size ?? 0).toBe(0);
 
-    // Real run applies both migrations
+    // Real run applies all migrations
     const first = await runner.up();
     expect(first.applied).toEqual([
       '001_backfill_schema_v2_defaults',
       '002_backfill_fast_mode_default',
+      '003_permanent_chat_history',
     ]);
     expect(store.get('users')?.get('u-legacy')?.fastMode).toBe(true);
     expect(store.get('users')?.get('u-legacy')?.memoryEnabled).toBe(false);
@@ -243,16 +254,17 @@ describe('MongoMigrationRunner & Distributed Lock', () => {
     expect(second.skipped).toEqual([
       '001_backfill_schema_v2_defaults',
       '002_backfill_fast_mode_default',
+      '003_permanent_chat_history',
     ]);
 
-    // Status reports 2 applied, 0 pending
+    // Status reports 3 applied, 0 pending
     const report = await runner.status();
-    expect(report.applied).toHaveLength(2);
+    expect(report.applied).toHaveLength(3);
     expect(report.pending).toHaveLength(0);
 
-    // Rollback 1 step unsets fastMode and marks migration rolled_back
-    const rolled = await runner.down(1);
-    expect(rolled).toEqual(['002_backfill_fast_mode_default']);
+    // Rollback 2 steps: 003 is non-destructive, 002 unsets fastMode
+    const rolled = await runner.down(2);
+    expect(rolled).toEqual(['003_permanent_chat_history', '002_backfill_fast_mode_default']);
     expect(store.get('users')?.get('u-legacy')?.fastMode).toBeUndefined();
   });
 

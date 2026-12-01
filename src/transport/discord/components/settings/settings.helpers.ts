@@ -1,3 +1,5 @@
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -6,12 +8,16 @@ import {
   SeparatorSpacingSize,
   type MessageActionRowComponentBuilder,
 } from 'discord.js';
+import { LIMITS } from '../../../../config/limits.config.js';
 import type { GuildMemoryService } from '../../../../core/memory/guild-memory.service.js';
 import type { MemoryService } from '../../../../core/memory/memory.service.js';
 import type {
+  ArchivedConversationMessage,
   ConversationMessage,
   IConversationRepository,
 } from '../../../../core/ports/storage.port.js';
+
+const gzipAsync = promisify(gzip);
 import type { DailyQuotaService } from '../../../../core/quota/daily-quota.service.js';
 import type { EffectiveSettingsService } from '../../../../core/settings/effective-settings.service.js';
 import { LruCache } from '../../../../shared/lru-cache.js';
@@ -125,14 +131,153 @@ export function clearSettingsUiTimers(): void {
   downloadCooldowns.clear();
 }
 
+export interface HistoryExportFile {
+  name: string;
+  buffer: Buffer;
+}
+
+export interface StreamingHistoryExportResult {
+  files: HistoryExportFile[];
+  messageCount: number;
+  rawBytes: number;
+  compressed: boolean;
+  truncated: boolean;
+}
+
+export interface StreamingHistoryExportOptions {
+  title: string;
+  baseFileName: string;
+  resolveChannelLabel?: (msg: ArchivedConversationMessage) => string | undefined;
+  maxPartBytes?: number;
+  maxRawBytes?: number;
+  maxParts?: number;
+}
+
+function formatMessageEntry(
+  m: ConversationMessage & { conversationKey?: string; channelId?: string },
+  channelLabel?: string,
+): string {
+  const ts = m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp);
+  const who = m.role === 'model' ? 'Yunimi' : (m.authorName ?? m.authorId ?? 'User');
+  const scopeTag = channelLabel ? ` [${channelLabel}]` : '';
+  return `[${ts}]${scopeTag} ${who}:\n${m.content}\n\n`;
+}
+
+/**
+ * Streams an entire conversation archive into Discord-safe attachment buffer(s):
+ * - Keeps memory bounded (capped by `maxRawBytes`, default 32 MB raw text).
+ * - Sends plain `.txt` when <= `maxPartBytes` (7.5 MB).
+ * - Automatically gzip-compresses (`.txt.gz`, ~5-8x smaller) and splits into parts when larger,
+ *   so long chats never crash Node RSS limits or hit Discord's upload limit.
+ */
+export async function buildStreamingHistoryExport(
+  stream: AsyncIterable<ArchivedConversationMessage>,
+  options: StreamingHistoryExportOptions,
+): Promise<StreamingHistoryExportResult> {
+  const maxPartBytes = options.maxPartBytes ?? LIMITS.CONTEXT.MAX_DISCORD_PART_BYTES;
+  const maxRawBytes = options.maxRawBytes ?? LIMITS.CONTEXT.MAX_EXPORT_RAW_BYTES;
+  const maxParts = options.maxParts ?? LIMITS.CONTEXT.MAX_EXPORT_PARTS;
+  const exportedAt = new Date().toISOString();
+  const header = `Yunimi Full Chat History — ${options.title}\nExported: ${exportedAt}\n${'='.repeat(60)}\n\n`;
+  const headerBuf = Buffer.from(header, 'utf8');
+
+  const rawChunks: Buffer[] = [headerBuf];
+  let rawBytes = headerBuf.byteLength;
+  let messageCount = 0;
+  let truncated = false;
+
+  for await (const msg of stream) {
+    const label = options.resolveChannelLabel?.(msg);
+    const entryBuf = Buffer.from(formatMessageEntry(msg, label), 'utf8');
+    if (rawBytes + entryBuf.byteLength > maxRawBytes) {
+      truncated = true;
+      break;
+    }
+    rawChunks.push(entryBuf);
+    rawBytes += entryBuf.byteLength;
+    messageCount += 1;
+  }
+
+  if (messageCount === 0) {
+    return { files: [], messageCount: 0, rawBytes: 0, compressed: false, truncated: false };
+  }
+
+  if (truncated) {
+    const notice = Buffer.from(
+      `\n[Export safety cap reached at ${Math.round(maxRawBytes / (1024 * 1024))} MB — remaining messages omitted to protect server stability.]\n`,
+      'utf8',
+    );
+    rawChunks.push(notice);
+    rawBytes += notice.byteLength;
+  }
+
+  // Fast path: fits directly in a single human-readable .txt attachment
+  if (rawBytes <= maxPartBytes) {
+    return {
+      files: [{ name: `${options.baseFileName}.txt`, buffer: Buffer.concat(rawChunks, rawBytes) }],
+      messageCount,
+      rawBytes,
+      compressed: false,
+      truncated,
+    };
+  }
+
+  // Large export path: try single gzipped .txt.gz first (text compresses ~5-8x)
+  const fullBuf = Buffer.concat(rawChunks, rawBytes);
+  const gzAll = await gzipAsync(fullBuf, { level: 6 });
+  if (gzAll.byteLength <= maxPartBytes) {
+    return {
+      files: [{ name: `${options.baseFileName}.txt.gz`, buffer: gzAll }],
+      messageCount,
+      rawBytes,
+      compressed: true,
+      truncated,
+    };
+  }
+
+  // Huge export path: split raw buffer cleanly on newline boundaries into multiple .txt.gz parts
+  const files: HistoryExportFile[] = [];
+  const targetRawChunk = Math.max(Math.floor(fullBuf.byteLength / maxParts), 1024 * 1024);
+  let cursor = 0;
+  let partNum = 1;
+
+  while (cursor < fullBuf.byteLength && partNum <= maxParts) {
+    let end =
+      partNum === maxParts ? fullBuf.byteLength : Math.min(cursor + targetRawChunk, fullBuf.byteLength);
+    if (end < fullBuf.byteLength) {
+      const nl = fullBuf.indexOf(0x0a, end);
+      if (nl !== -1 && nl - end < 8192) end = nl + 1;
+    }
+
+    let slice = fullBuf.subarray(cursor, end);
+    let gzPart = await gzipAsync(slice, { level: 6 });
+
+    // If a single compressed part still exceeds Discord's limit, trim it safely
+    while (gzPart.byteLength > maxPartBytes && slice.byteLength > 64 * 1024) {
+      end = cursor + Math.floor(slice.byteLength * 0.75);
+      slice = fullBuf.subarray(cursor, end);
+      gzPart = await gzipAsync(slice, { level: 6 });
+    }
+
+    files.push({
+      name: `${options.baseFileName}-part${partNum}.txt.gz`,
+      buffer: gzPart,
+    });
+    cursor = end;
+    partNum += 1;
+  }
+
+  if (cursor < fullBuf.byteLength) {
+    truncated = true;
+  }
+
+  return { files, messageCount, rawBytes, compressed: true, truncated };
+}
+
 export function formatHistoryExport(title: string, messages: readonly ConversationMessage[]): Buffer {
   const header = `Yunimi History — ${title}\nExported: ${new Date().toISOString()}\nMessages: ${messages.length}\n${'='.repeat(50)}\n\n`;
-  const lines = messages.map((m) => {
-    const ts = m.timestamp instanceof Date ? m.timestamp.toISOString() : String(m.timestamp);
-    const who = m.role === 'model' ? 'Yunimi' : (m.authorName ?? m.authorId ?? 'User');
-    return `[${ts}] ${who}:\n${m.content}\n`;
-  });
-  const buf = Buffer.from(`${header}${lines.join('\n')}`, 'utf8');
+  const lines = messages.map((m) => formatMessageEntry(m));
+  const buf = Buffer.from(`${header}${lines.join('')}`, 'utf8');
   return buf.byteLength > MAX_EXPORT_BYTES ? buf.subarray(0, MAX_EXPORT_BYTES) : buf;
 }
 

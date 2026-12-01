@@ -10,10 +10,27 @@ import {
  * knowledge_chunks indexes, and the Atlas Vector Search index at startup.
  */
 export async function ensureMongoIndexes(db: Db): Promise<void> {
-  // 1. Core operational collections
+  // 1. Core operational collections (conversations & conversation_archive have NO TTL — saved permanently until cleared)
+  try {
+    const convIndexes = await db.collection('conversations').indexes();
+    const ttlIdx = convIndexes.find(
+      (idx) => idx.name === 'updatedAt_1' && typeof idx.expireAfterSeconds === 'number',
+    );
+    if (ttlIdx?.name) {
+      await db.collection('conversations').dropIndex(ttlIdx.name);
+      logger.info('Dropped legacy 30-day TTL index on conversations');
+    }
+  } catch {
+    // Collection may not exist yet on a fresh database
+  }
+  await db.collection('conversations').createIndex({ updatedAt: 1 });
+
   await db
-    .collection('conversations')
-    .createIndex({ updatedAt: 1 }, { expireAfterSeconds: 30 * 24 * 60 * 60 });
+    .collection('conversation_archive')
+    .createIndex({ conversationKey: 1, bucketSeq: 1 }, { unique: true });
+  await db
+    .collection('conversation_archive')
+    .createIndex({ scopeType: 1, scopeId: 1, firstTimestamp: 1, bucketSeq: 1 });
 
   await db
     .collection('usage_daily')

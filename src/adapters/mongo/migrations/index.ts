@@ -1,3 +1,8 @@
+import {
+  appendMessagesToArchive,
+  type ConversationArchiveBucketDoc,
+  type ConversationDoc,
+} from '../repositories/conversation.repo.js';
 import type { MigrationDefinition } from './migration.types.js';
 
 /**
@@ -92,6 +97,68 @@ export const YUNIMI_MIGRATIONS: readonly MigrationDefinition[] = [
         modified: u.modified + g.modified,
         batches: u.batches + g.batches,
       };
+    },
+  },
+  {
+    id: '003_permanent_chat_history',
+    version: 3,
+    name: 'Permanent Chat History & Bucketed Archive',
+    description:
+      'Drops the legacy 30-day TTL index on conversations and backfills existing rolling-window chats into permanent conversation_archive buckets.',
+    async up(ctx) {
+      let matched = 0;
+      let modified = 0;
+      let batches = 0;
+
+      if (!ctx.dryRun) {
+        try {
+          const indexes = await ctx.db.collection('conversations').indexes();
+          const ttlIdx = indexes.find(
+            (idx) => idx.name === 'updatedAt_1' && typeof idx.expireAfterSeconds === 'number',
+          );
+          if (ttlIdx?.name) {
+            await ctx.db.collection('conversations').dropIndex(ttlIdx.name);
+          }
+          await ctx.db.collection('conversations').createIndex({ updatedAt: 1 });
+        } catch {
+          // Ignore if conversations collection does not yet exist
+        }
+        await ctx.db
+          .collection('conversation_archive')
+          .createIndex({ conversationKey: 1, bucketSeq: 1 }, { unique: true });
+        await ctx.db
+          .collection('conversation_archive')
+          .createIndex({ scopeType: 1, scopeId: 1, firstTimestamp: 1, bucketSeq: 1 });
+      }
+
+      const cursor = ctx.db
+        .collection<ConversationDoc>('conversations')
+        .find({ 'recentMessages.0': { $exists: true } })
+        .batchSize(50);
+
+      try {
+        for await (const doc of cursor) {
+          const existing = await ctx.db
+            .collection<ConversationArchiveBucketDoc>('conversation_archive')
+            .findOne({ conversationKey: doc._id }, { projection: { _id: 1 } });
+          if (existing) continue;
+
+          matched += 1;
+          if (!ctx.dryRun && doc.recentMessages.length > 0) {
+            await appendMessagesToArchive(ctx.db, doc._id, doc.recentMessages);
+            modified += 1;
+          }
+          batches += 1;
+        }
+      } finally {
+        await cursor.close().catch(() => undefined);
+      }
+
+      return { matched, modified, batches };
+    },
+    async down() {
+      // Intentionally non-destructive: never delete archived chat history on rollback.
+      return { matched: 0, modified: 0, batches: 0 };
     },
   },
 ];

@@ -130,7 +130,7 @@ export const HELP_FAQS: readonly LegalFaqItem[] = [
   {
     question: 'Does Yunimi remember things by default?',
     answerHtml:
-      'No. Both User Memory and Server Memory are <strong>OFF by default</strong>. Only the last 5 messages (Fast Mode) or 10 messages (Full Mode) are kept as rolling context, and they auto-expire after 30 days of inactivity.',
+      'No. Both User Memory and Server Memory are <strong>OFF by default</strong>. The AI only reads the latest 5 messages (Fast Mode) or 10 messages (Full Mode) per turn, while your full chat history is archived so you can download or clear it anytime in <code>/settings</code>.',
   },
   {
     question: 'How do I wipe my chat history and saved memory?',

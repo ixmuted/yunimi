@@ -179,12 +179,13 @@ export async function renderUserSettingsPage(
       : { kind: 'dm', userId };
     const histKey = unifiedMemOn ? `user:${userId}` : `dm:${userId}`;
 
-    const [recentHist, profile, facts] = await Promise.all([
-      deps.conversationRepo.getRecent(histKey, 1).catch(() => []),
+    const [hasHistory, profile, facts] = await Promise.all([
+      deps.conversationRepo.hasHistory
+        ? deps.conversationRepo.hasHistory({ scopeType: 'user', scopeId: userId }).catch(() => false)
+        : deps.conversationRepo.getRecent(histKey, 1).then((r) => r.length > 0).catch(() => false),
       deps.memoryService ? deps.memoryService.getOrLoadProfile(userId).catch(() => null) : Promise.resolve(null),
       deps.memoryService ? deps.memoryService.listVisibleFacts(memCtx).catch(() => []) : Promise.resolve([]),
     ]);
-    const hasHistory = recentHist.length > 0;
     const hasMemory = Boolean(profile?.card || facts.length > 0);
     const hasAnyData = hasHistory || hasMemory;
 
@@ -341,12 +342,13 @@ export async function renderServerSettingsPage(
         : 'All channels';
     const convKey = buildConversationKey(guildId, channelId, userId, Boolean(guild.serverChatHistory));
     const isOwnerServer = Boolean(deps.ownerGuildIds?.has(guildId));
-    const [recentHist, guildDoc, mediaQuota] = await Promise.all([
-      deps.conversationRepo.getRecent(convKey, 1).catch(() => []),
+    const [hasHistory, guildDoc, mediaQuota] = await Promise.all([
+      deps.conversationRepo.hasHistory
+        ? deps.conversationRepo.hasHistory({ scopeType: 'guild', scopeId: guildId }).catch(() => false)
+        : deps.conversationRepo.getRecent(convKey, 1).then((r) => r.length > 0).catch(() => false),
       deps.guildMemoryService ? deps.guildMemoryService.getGuildDoc(guildId).catch(() => null) : Promise.resolve(null),
       isOwnerServer ? deps.quotaService.getMediaStatus(guildId).catch(() => null) : Promise.resolve(null),
     ]);
-    const hasHistory = recentHist.length > 0;
     const hasServerMem = Boolean(guildDoc?.card || (guildDoc?.facts?.length ?? 0) > 0);
     const hasAnyData = hasHistory || hasServerMem;
 
