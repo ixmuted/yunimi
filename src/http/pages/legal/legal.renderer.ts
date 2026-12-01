@@ -1,4 +1,4 @@
-import { HELP_FAQS, HELP_FLOW_NODES, HELP_GUIDES } from './legal.help.js';
+import { HELP_FAQS, HELP_FLOW_NODES, HELP_GUIDES, YUNIMI_INVITE_URL } from './legal.help.js';
 import { renderHeroSvg, renderIcon } from './legal.icons.js';
 import {
   LEGAL_EFFECTIVE_DATE,
@@ -231,6 +231,7 @@ function renderLegalDocument(doc: LegalDocSpec, nonce: string): string {
   </main>
 
   <footer class="page-foot">
+    <a href="${YUNIMI_INVITE_URL}" target="_blank" rel="noopener noreferrer">Install</a>
     <a href="/help">Help</a>
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>
@@ -336,6 +337,16 @@ export function renderHelpPage(nonce: string): string {
           <input id="helpSearchInput" type="search" placeholder="Search guides, commands, quotas…" autocomplete="off" aria-label="Search Yunimi guides">
           <kbd aria-hidden="true">/</kbd>
         </div>
+        <div class="docs-hero-cta">
+          <a href="${YUNIMI_INVITE_URL}" target="_blank" rel="noopener noreferrer" class="btn primary">
+            ${renderIcon('discord', 16)}
+            <span>Install Yunimi on Discord</span>
+          </a>
+          <a href="${YUNIMI_REPO_URL}" target="_blank" rel="noopener noreferrer" class="btn">
+            ${renderIcon('github', 15)}
+            <span>GitHub</span>
+          </a>
+        </div>
         ${renderTabs('help')}
       </div>
       <div class="docs-hero-art">${renderHeroSvg()}</div>
@@ -378,6 +389,7 @@ export function renderHelpPage(nonce: string): string {
   </main>
 
   <footer class="page-foot">
+    <a href="${YUNIMI_INVITE_URL}" target="_blank" rel="noopener noreferrer">Install</a>
     <a href="/help">Help</a>
     <a href="/privacy">Privacy</a>
     <a href="/terms">Terms</a>

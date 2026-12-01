@@ -1,3 +1,5 @@
+export const YUNIMI_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1576690932609192048';
+
 import type { LegalFaqItem, LegalFlowNode, LegalTint } from './legal.types.js';
 
 export interface HelpGuideCard {

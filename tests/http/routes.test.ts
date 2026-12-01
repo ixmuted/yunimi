@@ -132,6 +132,7 @@ describe('HTTP legal routes (/privacy, /terms, /tos)', () => {
     expect(helpRes.body).toContain('Help Center - Yunimi');
     expect(helpRes.body).toContain('doc-hero-svg');
     expect(helpRes.body).toContain('helpSearchInput');
+    expect(helpRes.body).toContain('https://discord.com/oauth2/authorize?client_id=1576690932609192048');
     expect(helpRes.body).not.toMatch(/\sonclick=/i);
 
     const tosRes = await app.inject({ method: 'GET', url: '/tos' });
