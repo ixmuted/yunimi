@@ -115,6 +115,11 @@ describe('HTTP legal routes (/privacy, /terms, /tos)', () => {
     expect(termsRes.body).toContain('Terms of Service — Yunimi');
     expect(termsRes.body).toContain('Server Override');
 
+    const logoRes = await app.inject({ method: 'GET', url: '/logo.svg' });
+    expect(logoRes.statusCode).toBe(200);
+    expect(logoRes.headers['content-type']).toContain('image/svg+xml');
+    expect(logoRes.body).toContain('<svg');
+
     const tosRes = await app.inject({ method: 'GET', url: '/tos' });
     expect(tosRes.statusCode).toBe(301);
     expect(tosRes.headers.location).toBe('/terms');

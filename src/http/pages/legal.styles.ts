@@ -139,19 +139,13 @@ code { font-family: var(--font-mono); }
   font-weight: 500;
   letter-spacing: -0.015em;
 }
-.brand-mark {
+.brand-logo {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: #141413;
-  color: #d97757;
-  font-family: var(--font-serif);
-  font-size: 16px;
-  font-weight: 600;
-  border: 1px solid rgba(250, 249, 245, 0.14);
+  display: block;
+  flex-shrink: 0;
+  box-shadow: var(--shadow-sm);
 }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
 .theme-btn {
@@ -187,16 +181,25 @@ code { font-family: var(--font-mono); }
   padding-bottom: 30px;
   border-bottom: 1px solid var(--border-subtle);
 }
-.docs-badge {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
+.docs-logo-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--tb, var(--bg-surface-2));
-  color: var(--t, var(--accent));
+  background: #141413;
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
   flex-shrink: 0;
+  padding: 3px;
+  overflow: hidden;
+}
+.docs-logo-badge img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 10px;
 }
 .docs-head-body { flex: 1; min-width: 0; }
 .docs-head h1 {

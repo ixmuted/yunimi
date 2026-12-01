@@ -106,6 +106,7 @@ function renderLegalHtml(doc: LegalDocSpec, nonce: string): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="/logo.svg?v=1">
   <title>${escapeHtml(doc.title)} — Yunimi</title>
   <meta name="description" content="${escapeHtml(doc.lede)}">
   <style nonce="${nonce}">${getLegalCss()}</style>
@@ -116,7 +117,7 @@ function renderLegalHtml(doc: LegalDocSpec, nonce: string): string {
   <header class="topbar">
     <div class="topbar-inner">
       <a href="/privacy" class="brand" aria-label="Yunimi Legal Home">
-        <span class="brand-mark" aria-hidden="true">Y</span>
+        <img src="/logo.svg?v=1" alt="" width="28" height="28" class="brand-logo">
         <span>Yunimi</span>
       </a>
       <div class="topbar-actions">
@@ -130,7 +131,7 @@ function renderLegalHtml(doc: LegalDocSpec, nonce: string): string {
 
   <main id="main-content" class="page">
     <section class="docs-head" data-tint="${doc.tint}">
-      <span class="docs-badge" aria-hidden="true">${renderIcon(doc.icon, 22)}</span>
+      <span class="docs-logo-badge" aria-hidden="true"><img src="/logo.svg?v=1" alt="" width="42" height="42"></span>
       <div class="docs-head-body">
         <h1>${escapeHtml(doc.title)}</h1>
         <p class="docs-head-sub">${escapeHtml(doc.lede)}</p>
