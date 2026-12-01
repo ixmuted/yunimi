@@ -138,6 +138,7 @@ function buildGroqRequestBody(
   // Keep reasoning minimal/off for fast low-latency replies
   if (model === MODELS.GROQ_GPT_OSS_20B || model === MODELS.GROQ_GPT_OSS_120B) {
     body.reasoning_effort = 'low';
+    body.include_reasoning = false;
   } else if (model === MODELS.GROQ_QWEN_27B) {
     body.reasoning_effort = 'none';
   }
@@ -227,6 +228,14 @@ export class GroqAdapter implements ILlmPort {
         const data = (await res.json()) as GroqCompletionChunk;
         const choice = data.choices?.[0];
         const text = choice?.message?.content ?? '';
+        if (text.trim().length === 0) {
+          logger.warn(
+            { model: candidate.model, finishReason: choice?.finish_reason },
+            'Groq non-streaming response returned empty content; trying next candidate',
+          );
+          lastError = new Error(`Groq empty content from ${candidate.model}`);
+          continue;
+        }
         return {
           interactionId: data.id ?? `groq_${randomUUID()}`,
           modelUsed: candidate.model,
@@ -327,6 +336,15 @@ export class GroqAdapter implements ILlmPort {
           }
         } finally {
           reader.releaseLock();
+        }
+
+        if (accumulatedText.trim().length === 0) {
+          logger.warn(
+            { model: candidate.model, finishReason, outputTokens: usage.outputTokens },
+            'Groq stream completed with empty content; trying next candidate',
+          );
+          lastError = new Error(`Groq empty stream content from ${candidate.model}`);
+          continue;
         }
 
         yield {

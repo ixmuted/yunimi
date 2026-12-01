@@ -76,7 +76,7 @@ export const PRIVACY_SECTIONS: readonly LegalSection[] = [
             <tr><td><strong>Settings &amp; preferences</strong></td><td>Fast Mode toggle, reply format, continuous reply, timezone, custom persona, allowed channels, and Server Override</td><td>Persisting your <code class="inline-code">/settings</code> choices reliably across restarts.</td></tr>
             <tr><td><strong>Opt-in Memory v2 data</strong></td><td>Saved personal facts, profile summary cards, server cards, episodic session recaps, and public social pair notes</td><td>Stored <strong>only</strong> when you or a server admin explicitly enables Memory in <code class="inline-code">/settings</code> (OFF by default).</td></tr>
             <tr><td><strong>Reminders &amp; birthdays</strong></td><td>Reminder text, scheduled timestamp, target channel/DM, and optional birth month/day</td><td>Delivering scheduled reminders and birthday notices you ask Yunimi to set.</td></tr>
-            <tr><td><strong>Usage &amp; quota counters</strong></td><td>Daily message counts, token usage totals, and per-minute rate-limit buckets</td><td>Enforcing fair daily quotas (250 msgs/day per user, 1,000 msgs/day per server) and preventing spam.</td></tr>
+            <tr><td><strong>Usage &amp; quota counters</strong></td><td>Daily message counts, token usage totals, and per-minute rate-limit buckets</td><td>Enforcing fair daily quotas (500 msgs/day per user, 1,000 msgs/day per server) and preventing spam.</td></tr>
           </tbody>
         </table>
       </div>`,

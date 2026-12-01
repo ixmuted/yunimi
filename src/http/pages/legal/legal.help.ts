@@ -108,11 +108,11 @@ export const HELP_GUIDES: readonly HelpGuideCard[] = [
     summary:
       'Fair daily UTC quotas keep Yunimi fast and reliable, with automatic mention resolution and strict core safety boundaries.',
     topics: [
-      '250 messages/day per user • 1,000 messages/day per server',
+      '500 messages/day per user • 1,000 messages/day per server',
       'Resets automatically every day at 00:00 UTC',
       'Blunt, witty banter while blocking slurs, CSAM, and self-harm',
     ],
-    keywords: 'quota rate limit 250 1000 utc reset safety harassment mentions',
+    keywords: 'quota rate limit 500 1000 utc reset safety harassment mentions',
   },
 ];
 

@@ -12,7 +12,7 @@ export const TERMS_FACTS: readonly LegalFact[] = [
     icon: 'gauge',
     tint: 'olive',
     title: 'Fair daily quotas',
-    text: 'Usage is protected by per-minute rate limits and daily quotas (250 msgs/day per user, 1,000 msgs/day per server).',
+    text: 'Usage is protected by per-minute rate limits and daily quotas (500 msgs/day per user, 1,000 msgs/day per server).',
   },
   {
     icon: 'bot',
@@ -33,7 +33,7 @@ export const TERMS_FLOW_NODES: readonly LegalFlowNode[] = [
     icon: 'gauge',
     tint: 'olive',
     kicker: 'User Quota',
-    title: '250 messages / day',
+    title: '500 messages / day',
     subtitle: 'Per-user daily UTC quota plus per-minute burst protection so chat stays fast for everyone.',
   },
   {
@@ -85,7 +85,7 @@ export const TERMS_SECTIONS: readonly LegalSection[] = [
     id: 'quotas-and-overrides',
     title: 'Quotas, rate limits, and Server Overrides',
     html: `
-      <p>To keep Yunimi fast and reliable for everyone, requests are subject to per-minute rate limits and daily UTC quotas (currently <strong>250 messages/day</strong> per user and <strong>1,000 messages/day</strong> per server).</p>
+      <p>To keep Yunimi fast and reliable for everyone, requests are subject to per-minute rate limits and daily UTC quotas (currently <strong>500 messages/day</strong> per user and <strong>1,000 messages/day</strong> per server).</p>
       <p>Server administrators with Manage Server permission may enable <strong>Server Override</strong> in <code class="inline-code">/settings</code> to enforce server-wide reply format, server persona, or Fast Mode behavior for members chatting inside that server.</p>
       <div class="doc-callout">
         <div class="doc-callout-icon" aria-hidden="true">i</div>

@@ -169,7 +169,7 @@ export const MODEL_PRICING: Readonly<Record<ModelId, ModelPricingRate>> = {
 } as const;
 
 export const MAX_OUTPUT_TOKENS = 8192 as const;
-export const FAST_MODE_MAX_OUTPUT_TOKENS = 1024 as const;
+export const FAST_MODE_MAX_OUTPUT_TOKENS = 4096 as const;
 export const IMPLICIT_CACHE_MIN_TOKENS = 4096 as const;
 
 export function estimateTokenCostUsd(

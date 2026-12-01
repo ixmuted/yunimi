@@ -112,6 +112,45 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     expect(completedTokens).toBe(42);
   });
 
+  it('retries next Groq model when a reasoning model returns empty content', async () => {
+    const requestedModels: string[] = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string };
+      requestedModels.push(body.model);
+      if (body.model === MODELS.GROQ_GPT_OSS_20B) {
+        return makeSseResponse([
+          'data: {"id":"chatcmpl-empty","choices":[{"delta":{"reasoning":"thinking forever..."},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":1024}}\n\n',
+          'data: [DONE]\n\n',
+        ]);
+      }
+      return makeSseResponse([
+        'data: {"id":"chatcmpl-ok","choices":[{"delta":{"content":"actual reply"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":5}}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }) as unknown as typeof fetch;
+
+    const adapter = new GroqAdapter({
+      apiKeys: ['gsk_test_key'],
+      models: [MODELS.GROQ_GPT_OSS_20B, MODELS.GROQ_GPT_OSS_120B],
+      fetchImpl: fetchMock,
+    });
+
+    const deltas: string[] = [];
+    let usedModel = '';
+    for await (const ev of adapter.streamInteraction({
+      systemInstruction: 'you are yunimi',
+      input: [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+      thinkingLevel: 'low',
+    })) {
+      if (ev.type === 'text_delta') deltas.push(ev.text);
+      if (ev.type === 'completed') usedModel = ev.result.modelUsed;
+    }
+
+    expect(requestedModels).toEqual([MODELS.GROQ_GPT_OSS_20B, MODELS.GROQ_GPT_OSS_120B]);
+    expect(deltas.join('')).toBe('actual reply');
+    expect(usedModel).toBe(MODELS.GROQ_GPT_OSS_120B);
+  });
+
   it('falls back seamlessly to fallbackLlm when Groq has no keys configured', async () => {
     const fallbackLlm: ILlmPort = {
       createInteraction: vi.fn(),
