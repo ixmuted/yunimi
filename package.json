@@ -14,6 +14,8 @@
     "test": "vitest run",
     "register-commands": "tsx scripts/register-commands.ts",
     "setup-indexes": "tsx scripts/setup-indexes.ts",
+    "migrate": "tsx scripts/migrate.ts",
+    "migrate:status": "tsx scripts/migrate.ts status",
     "smoke-test": "tsx scripts/smoke-test.ts",
     "lint": "biome lint --diagnostic-level=error src tests",
     "lint:fix": "biome check --write src tests",

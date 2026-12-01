@@ -9,6 +9,8 @@ import { GeminiInteractionsAdapter } from './adapters/gemini/interactions.adapte
 import { GeminiMemoryExtractorAdapter } from './adapters/gemini/memory-extractor.adapter.js';
 import { GroqAdapter } from './adapters/groq/groq.adapter.js';
 import { ensureMongoIndexes } from './adapters/mongo/index-manager.js';
+import { YUNIMI_MIGRATIONS } from './adapters/mongo/migrations/index.js';
+import { MongoMigrationRunner } from './adapters/mongo/migrations/migration.runner.js';
 import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { createMemorySystem } from './bootstrap/memory.factory.js';
 import { createRepositories } from './bootstrap/repositories.factory.js';
@@ -136,6 +138,13 @@ async function bootstrap(): Promise<void> {
     await ensureMongoIndexes(db).catch((err) => {
       logger.warn({ err }, 'Startup MongoDB index sync had a non-fatal error');
     });
+    if (env.AUTO_RUN_MIGRATIONS) {
+      const migrationRunner = new MongoMigrationRunner(db, YUNIMI_MIGRATIONS);
+      const migrationSummary = await migrationRunner.up();
+      if (migrationSummary.applied.length > 0) {
+        logger.info(migrationSummary, 'Startup MongoDB migrations applied');
+      }
+    }
   }
 
   const geminiKeyPool = getGeminiKeyPool(env);
@@ -157,7 +166,6 @@ async function bootstrap(): Promise<void> {
   const fastLlmAdapter = new GroqAdapter({
     apiKeys: groqApiKeys,
     models: groqFastChain,
-    fallbackLlm: llmAdapter,
   });
   const decisionAdapter = new GeminiDecisionsAdapter(geminiKeyPool);
   const filesAdapter = new GeminiFilesAdapter(primaryGeminiClient);

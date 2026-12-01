@@ -19,6 +19,10 @@ import { logger } from '../../../shared/logger.js';
 import { LruCache } from '../../../shared/lru-cache.js';
 import { chunkDiscordText, truncateText } from '../../../shared/text.helpers.js';
 import { YUNIMI_ACCENT_COLOR, buildErrorCard, buildV2ResponseCard } from '../../../shared/ui.helpers.js';
+import {
+  resolveOutgoingUserMentions,
+  type MentionUserCandidate,
+} from '../ingestion/mention.resolver.js';
 import { formatCitationsBlock } from './citation-presenter.js';
 
 interface ActiveTypingEntry {
@@ -194,11 +198,11 @@ export class DiscordStreamPresenter implements ITransportPort {
         ? {
             flags: MessageFlags.IsComponentsV2 as const,
             components: [buildErrorCard(content)],
-            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
           }
         : {
             content: truncateText(content, LIMITS.STREAMING.DISCORD_MAX_MESSAGE_LENGTH),
-            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
           };
 
       await channel.send(payload);
@@ -234,7 +238,7 @@ export class DiscordStreamPresenter implements ITransportPort {
           const replyOpt = this.buildReplyOption(channel, message.messageId);
           sentMessage = await channel.send({
             content: preview,
-            ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+            ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
           });
         } else {
           await sentMessage.edit({ content: preview });
@@ -305,7 +309,40 @@ export class DiscordStreamPresenter implements ITransportPort {
         }
 
         const format = options?.format ?? initialFormat;
-        const fullText = `${content.trim()}${formatCitationsBlock(options?.citations)}`;
+        const mentionCandidates: MentionUserCandidate[] = [
+          {
+            id: message.authorId,
+            username: message.authorUsername,
+            displayName: message.authorName,
+            nickname: message.authorNickname,
+            globalName: message.authorGlobalName,
+          },
+          ...(message.replyContext
+            ? [
+                {
+                  id: message.replyContext.authorId,
+                  username: message.replyContext.authorUsername,
+                  displayName: message.replyContext.authorName,
+                  nickname: message.replyContext.authorNickname,
+                  globalName: message.replyContext.authorGlobalName,
+                },
+              ]
+            : []),
+          ...(message.mentionedUsers ?? []),
+        ];
+        if (channel && 'guild' in channel && channel.guild) {
+          for (const member of channel.guild.members.cache.values()) {
+            mentionCandidates.push({
+              id: member.id,
+              username: member.user.username,
+              displayName: member.displayName,
+              nickname: member.nickname,
+              globalName: member.user.globalName,
+            });
+          }
+        }
+        const resolvedContent = resolveOutgoingUserMentions(content.trim(), mentionCandidates);
+        const fullText = `${resolvedContent}${formatCitationsBlock(options?.citations)}`;
 
         try {
           if (format === 'v2_card') {
@@ -328,7 +365,7 @@ export class DiscordStreamPresenter implements ITransportPort {
             const v2Sent = await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [card],
-              ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+              ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
             });
             this.recordBotMessage(message.channelId, v2Sent.id, message.authorId);
             await flushSideEffects(options?.sideEffects);
@@ -350,7 +387,7 @@ export class DiscordStreamPresenter implements ITransportPort {
                   const replyOpt = this.buildReplyOption(channel, message.messageId);
                   sentMessage = await channel.send({
                     content: first,
-                    ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+                    ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
                   });
                 } else {
                   await sentMessage.edit({ content: first });
@@ -363,13 +400,13 @@ export class DiscordStreamPresenter implements ITransportPort {
               if (boundInteraction) {
                 const extraMsg = await boundInteraction.followUp({
                   content: extra,
-                  allowedMentions: { parse: [] },
+                  allowedMentions: { parse: ['users'] as const },
                 });
                 this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
               } else if (channel) {
                 const extraMsg = await channel.send({
                   content: extra,
-                  allowedMentions: { parse: [] },
+                  allowedMentions: { parse: ['users'] as const },
                 });
                 this.recordBotMessage(message.channelId, extraMsg.id, message.authorId);
               }
@@ -399,7 +436,7 @@ export class DiscordStreamPresenter implements ITransportPort {
             await channel.send({
               flags: MessageFlags.IsComponentsV2,
               components: [buildErrorCard(errMsg)],
-              ...(replyOpt ? { reply: replyOpt, allowedMentions: { repliedUser: false } } : {}),
+              ...(replyOpt ? { reply: replyOpt, allowedMentions: { parse: ['users'] as const, repliedUser: false } } : {}),
             });
           }
         } catch (err) {

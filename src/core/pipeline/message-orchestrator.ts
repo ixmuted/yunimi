@@ -7,6 +7,7 @@ import {
   type ModelId,
 } from '../../config/models.config.js';
 import { getSafetySettings } from '../../config/safety.config.js';
+import { formatUserIdentity } from '../../transport/discord/ingestion/mention.resolver.js';
 import {
   RateLimitError,
   isSafetyError,
@@ -161,8 +162,16 @@ export class MessageOrchestrator {
     }
 
     if (effective.fastMode && this.deps.fastLlm) {
-      await this.handleFastModeTurn(message, effective, this.deps.fastLlm);
-      return;
+      const handledByFastMode = await this.handleFastModeTurn(
+        message,
+        effective,
+        this.deps.fastLlm,
+      );
+      if (handledByFastMode) return;
+      logger.warn(
+        { messageId: message.messageId, guildId: message.guildId },
+        'All Groq fast models failed; falling back to full Gemma chat pipeline (with memory & tools if enabled)',
+      );
     }
 
     // Run Decision 1 triage BEFORE consuming daily quota or starting typing indicators
@@ -508,30 +517,7 @@ export class MessageOrchestrator {
     message: NormalizedMessage,
     effective: Awaited<ReturnType<EffectiveSettingsService['resolveEffectiveSettings']>>,
     fastLlm: ILlmPort,
-  ): Promise<void> {
-    const quota = await this.deps.quotaService.checkAndConsume(
-      message.authorId,
-      message.guildId,
-      effective.dailyGuildLimit,
-    );
-
-    if (!quota.allowed) {
-      if (quota.shouldNotify) {
-        const scopeLabel = quota.exceededScope === 'guild' ? "This server's" : 'Your';
-        const limit =
-          quota.exceededScope === 'guild'
-            ? (quota.guildLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES)
-            : quota.userLimit;
-        await this.deps.transport.sendNotice(
-          message.channelId,
-          message.messageId,
-          `${scopeLabel} daily limit of ${limit.toLocaleString('en-US')} messages has been reached. Resets at 00:00 UTC (in ${quota.resetCountdown}).`,
-          true,
-        );
-      }
-      return;
-    }
-
+  ): Promise<boolean> {
     const convKey = buildConversationKey(
       message.guildId,
       message.channelId,
@@ -545,6 +531,7 @@ export class MessageOrchestrator {
       effective.responseFormat,
     );
 
+    let emittedAnyText = false;
     try {
       const recentMessages = await this.deps.conversationRepo
         .getRecent(convKey, LIMITS.CONTEXT.FAST_MODE_RECENT_MESSAGES)
@@ -566,19 +553,39 @@ export class MessageOrchestrator {
       }));
 
       const currentParts: string[] = [];
+      currentParts.push(
+        `[User: ${formatUserIdentity({
+          id: message.authorId,
+          username: message.authorUsername,
+          displayName: message.authorName,
+          nickname: message.authorNickname,
+          globalName: message.authorGlobalName,
+        })}]`,
+      );
       if (message.replyContext?.content) {
+        const r = message.replyContext;
         currentParts.push(
-          `[Replying to ${message.replyContext.authorName}: "${truncateText(message.replyContext.content, 240)}"]`,
+          `[Replying to ${formatUserIdentity({
+            id: r.authorId,
+            username: r.authorUsername,
+            displayName: r.authorName,
+            nickname: r.authorNickname,
+            globalName: r.authorGlobalName,
+          })}: "${truncateText(r.content, 240)}"]`,
         );
       }
       const userBody = message.cleanContent.trim() || '[Empty message]';
-      currentParts.push(`[${message.authorName} (@${message.authorUsername})]: ${userBody}`);
+      currentParts.push(userBody);
+      if (message.mentionsBlock) {
+        currentParts.push(message.mentionsBlock);
+      }
       turns.push({
         role: 'user',
         parts: [{ type: 'text', text: currentParts.join('\n') }],
       });
 
       let postReplyWork: (() => Promise<void>) | null = null;
+      let quotaExceeded = false;
 
       await this.deps.rateLimiter.withLlmSlot(async () => {
         let accumulatedText = '';
@@ -599,10 +606,12 @@ export class MessageOrchestrator {
           safetySettings: getSafetySettings(message.isOwnerGuild),
         })) {
           if (event.type === 'text_delta') {
+            emittedAnyText = true;
             accumulatedText += event.text;
             await streamHandle.update(accumulatedText);
           } else if (event.type === 'completed') {
             if (!accumulatedText && event.result.text) {
+              emittedAnyText = true;
               accumulatedText = event.result.text;
             }
             modelUsed = event.result.modelUsed;
@@ -610,6 +619,29 @@ export class MessageOrchestrator {
           } else if (event.type === 'error') {
             throw new Error(event.message || 'Fast mode stream error');
           }
+        }
+
+        const quota = await this.deps.quotaService.checkAndConsume(
+          message.authorId,
+          message.guildId,
+          effective.dailyGuildLimit,
+        );
+        if (!quota.allowed) {
+          quotaExceeded = true;
+          if (quota.shouldNotify) {
+            const scopeLabel = quota.exceededScope === 'guild' ? "This server's" : 'Your';
+            const limit =
+              quota.exceededScope === 'guild'
+                ? (quota.guildLimit ?? LIMITS.QUOTA.GUILD_DAILY_MESSAGES)
+                : quota.userLimit;
+            await this.deps.transport.sendNotice(
+              message.channelId,
+              message.messageId,
+              `${scopeLabel} daily limit of ${limit.toLocaleString('en-US')} messages has been reached. Resets at 00:00 UTC (in ${quota.resetCountdown}).`,
+              true,
+            );
+          }
+          return;
         }
 
         const finalOutput = accumulatedText.trim() || 'Done.';
@@ -651,6 +683,8 @@ export class MessageOrchestrator {
         };
       });
 
+      if (quotaExceeded) return true;
+
       if (postReplyWork) {
         if (this.deps.postReplyQueue) {
           this.deps.postReplyQueue.enqueue(`post-reply:${message.messageId}`, postReplyWork);
@@ -658,10 +692,16 @@ export class MessageOrchestrator {
           await (postReplyWork as () => Promise<void>)();
         }
       }
+      return true;
     } catch (err) {
+      // If all Groq fast models failed before emitting any text, fall through cleanly
+      // to the full Gemma chat pipeline (with memory & tools if enabled).
+      if (!emittedAnyText && !isSafetyError(err)) {
+        return false;
+      }
       if (isSafetyError(err)) {
         await streamHandle.fail("I can't help with that request.");
-        return;
+        return true;
       }
       logger.error(
         { err, messageId: message.messageId, guildId: message.guildId },
@@ -670,6 +710,7 @@ export class MessageOrchestrator {
       await streamHandle.fail(
         toSafeUserError(err, 'Something went wrong on my end — try again in a moment.'),
       );
+      return true;
     } finally {
       streamHandle.stopTyping();
     }

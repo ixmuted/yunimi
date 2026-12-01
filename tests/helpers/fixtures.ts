@@ -50,6 +50,7 @@ export function makeToolContext(overrides: Partial<ToolExecutionContext> = {}): 
     guildId: 'g-100',
     channelId: 'ch-100',
     isDm: false,
+    isOwnerGuild: true,
     timezone: 'UTC',
     allowedChannels: new Set(['ch-100', 'ch-200']),
     callerPermissions: new Set<DiscordPermName>(),

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroqAdapter } from '../../src/adapters/groq/groq.adapter.js';
+import { GroqAdapter, GroqExhaustedError } from '../../src/adapters/groq/groq.adapter.js';
+import {
+  formatUserIdentity,
+  resolveOutgoingUserMentions,
+} from '../../src/transport/discord/ingestion/mention.resolver.js';
 import { MODELS } from '../../src/config/models.config.js';
 import {
   GEMINI_SAFETY_SETTINGS,
@@ -347,5 +351,156 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     expect(triageSpy).not.toHaveBeenCalled();
     expect(finalized).toEqual(['fast reply']);
     expect(appendSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves outgoing @username/@nickname/@displayName to <@userId> while preserving code blocks and emails', () => {
+    const candidates = [
+      {
+        id: '123456789012345678',
+        username: 'ixmuted',
+        displayName: 'Ankit',
+        nickname: 'BossMan',
+        globalName: 'Ankit Dev',
+      },
+    ];
+    expect(formatUserIdentity(candidates[0]!)).toContain('ping: <@123456789012345678>');
+    expect(formatUserIdentity(candidates[0]!)).toContain('nick: BossMan');
+
+    const raw =
+      'shut up @ixmuted and @BossMan, email me at test@ixmuted.com and check `@ixmuted` or ```@Ankit``` and @everyone';
+    const resolved = resolveOutgoingUserMentions(raw, candidates);
+    expect(resolved).toBe(
+      'shut up <@123456789012345678> and <@123456789012345678>, email me at test@ixmuted.com and check `@ixmuted` or ```@Ankit``` and @everyone',
+    );
+  });
+
+  it('falls through from Fast Mode to full Gemma chat chain (triage + toolLoop) when all Groq models fail', async () => {
+    const fetchMock = vi.fn(
+      async () => new Response('rate limited', { status: 429 }),
+    ) as unknown as typeof fetch;
+    const groqOnly = new GroqAdapter({
+      apiKeys: ['gsk_test_key'],
+      models: [
+        MODELS.GROQ_GPT_OSS_20B,
+        MODELS.GROQ_GPT_OSS_120B,
+        MODELS.GROQ_QWEN_27B,
+        MODELS.GROQ_ALLAM_7B,
+      ],
+      fetchImpl: fetchMock,
+    });
+
+    // Verify standalone GroqAdapter throws GroqExhaustedError when all 4 models fail
+    await expect(
+      (async () => {
+        for await (const _ev of groqOnly.streamInteraction({
+          systemInstruction: 'sys',
+          input: [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+          thinkingLevel: 'low',
+        })) {
+          // noop
+        }
+      })(),
+    ).rejects.toThrow(GroqExhaustedError);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Now test orchestrator fall-through to full Gemma pipeline (with triage + toolLoop)
+    const triageSpy = vi.fn().mockResolvedValue({
+      isSevereViolation: false,
+      isPromptInjection: false,
+      thinkingLevel: 'low',
+      needsUrlContext: false,
+      needsGoogleSearch: false,
+      memoryWorthy: false,
+      decisionTokens: 10,
+    });
+    const gemmaLlm: ILlmPort = {
+      createInteraction: vi.fn(),
+      deleteInteraction: vi.fn(),
+      async *streamInteraction(): AsyncIterable<LlmStreamEvent> {
+        yield { type: 'text_delta', text: 'full gemma pipeline reply' };
+        yield {
+          type: 'completed',
+          result: {
+            interactionId: 'gemma-1',
+            modelUsed: MODELS.GEMMA_31B,
+            text: 'full gemma pipeline reply',
+            toolCalls: [],
+            citations: [],
+            usage: { inputTokens: 40, cachedTokens: 0, thoughtTokens: 0, outputTokens: 6 },
+          },
+        };
+      },
+    };
+
+    const finalized: string[] = [];
+    const orchestrator = new MessageOrchestrator({
+      systemPrompt: 'full-prompt',
+      fastSystemPrompt: 'fast-prompt',
+      fastLlm: new GroqAdapter({ apiKeys: [] }), // 0 keys -> immediate GroqExhaustedError
+      ownerGuildId: 'owner-guild',
+      enableGoogleSearch: false,
+      enableFileSearch: false,
+      idempotencyRepo: {
+        tryAcquire: async () => true,
+        sweepCache: () => 0,
+        clearCache: () => undefined,
+        getCacheSize: () => 0,
+      },
+      conversationRepo: {
+        getRecent: async () => [],
+        append: async () => undefined,
+        clear: async () => undefined,
+        clearByPrefix: async () => 0,
+      },
+      settingsService: new EffectiveSettingsService(
+        { getById: async () => null, upsert: vi.fn() },
+        { getById: async () => null, upsert: vi.fn() },
+      ),
+      quotaService: new DailyQuotaService(
+        {
+          getDailyUsage: async () => null,
+          getMonthlySpendUsd: async () => 0,
+          bulkIncrementUsage: async () => undefined,
+        },
+        {
+          enqueue: () => undefined,
+          flush: async () => undefined,
+          start: () => undefined,
+          stop: async () => undefined,
+        },
+      ),
+      rateLimiter: new RateLimiterService(),
+      budgetGuard: new BudgetGuardService(
+        {
+          enqueue: () => undefined,
+          flush: async () => undefined,
+          start: () => undefined,
+          stop: async () => undefined,
+        },
+        {
+          getDailyUsage: async () => null,
+          getMonthlySpendUsd: async () => 0,
+          bulkIncrementUsage: async () => undefined,
+        },
+        10,
+      ),
+      mediaRouter: new MediaRouterService('owner-guild', makeMockFiles()),
+      triageService: new TriageService({ triage: triageSpy }),
+      promptAssembler: new PromptAssembler(),
+      toolLoop: new ToolLoopOrchestrator(gemmaLlm, new ToolRegistry()),
+      transport: {
+        startStreamReply: async () => ({
+          update: vi.fn().mockResolvedValue(undefined),
+          finalize: async (c) => void finalized.push(c),
+          fail: vi.fn().mockResolvedValue(undefined),
+          stopTyping: vi.fn(),
+        }),
+        sendNotice: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    await orchestrator.handleMessage(makeNormalizedMessage({ cleanContent: 'yo' }));
+    expect(triageSpy).toHaveBeenCalledOnce();
+    expect(finalized).toEqual(['full gemma pipeline reply']);
   });
 });

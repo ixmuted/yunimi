@@ -222,11 +222,22 @@ export class DiscordMessageNormalizer {
       authorId: message.author.id,
       authorName,
       authorUsername: message.author.username,
+      authorNickname: message.member?.nickname ?? null,
+      authorGlobalName: message.author.globalName ?? null,
       timestampIso: message.createdAt.toISOString(),
       content: sanitizeUserText(message.content),
       cleanContent: sanitizeUserText(mentions.cleanedText),
       mentionsBlock: mentions.mentionsReferenceBlock || undefined,
       mentionedUserIds,
+      mentionedUsers: mentions.entries
+        .filter((e) => e.kind === 'user')
+        .map((e) => ({
+          id: e.id,
+          username: e.username,
+          displayName: e.displayName ?? e.label,
+          nickname: e.nickname ?? null,
+          globalName: e.globalName ?? null,
+        })),
       liveRoles: Array.from(liveRolesMap.values()),
       callerPermissions,
       botPermissions,

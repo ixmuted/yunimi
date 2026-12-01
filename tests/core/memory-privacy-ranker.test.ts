@@ -109,6 +109,13 @@ describe('Memory v2 Privacy Lattice, Matryoshka Ranker & Social Graph', () => {
       embedDocuments: async () => new Map(),
     };
     const extractor = {} as IMemoryExtractorPort;
+    // Mark L1 hot index incomplete (user has >L1 cap facts in MongoDB) so L2 $vectorSearch fallback triggers
+    caches.hotIndex.set('u1', {
+      userId: 'u1',
+      loadedAt: Date.now(),
+      facts: [],
+      complete: false,
+    });
     const svc = new MemoryService(repo, embeddings, caches, new MemoryReconciler(repo, embeddings, extractor));
 
     const prefetchRes = await svc.prefetch({

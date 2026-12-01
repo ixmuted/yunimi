@@ -30,6 +30,8 @@ export interface NormalizedReplyContext {
   authorId: string;
   authorName: string;
   authorUsername: string;
+  authorNickname?: string | null;
+  authorGlobalName?: string | null;
   timestampIso: string;
   content: string;
   embedsText?: string;
@@ -54,11 +56,20 @@ export interface NormalizedMessage {
   authorId: string;
   authorName: string;
   authorUsername: string;
+  authorNickname?: string | null;
+  authorGlobalName?: string | null;
   timestampIso: string;
   content: string;
   cleanContent: string;
   mentionsBlock?: string;
   mentionedUserIds: string[];
+  mentionedUsers?: Array<{
+    id: string;
+    username?: string;
+    displayName?: string;
+    nickname?: string | null;
+    globalName?: string | null;
+  }>;
   liveRoles: LiveMemberRoles[];
   callerPermissions?: ReadonlySet<DiscordPermName>;
   botPermissions?: ReadonlySet<DiscordPermName>;

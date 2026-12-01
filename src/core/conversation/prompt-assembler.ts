@@ -1,5 +1,6 @@
 import { LIMITS } from '../../config/limits.config.js';
 import { truncateText } from '../../shared/text.helpers.js';
+import { formatUserIdentity } from '../../transport/discord/ingestion/mention.resolver.js';
 import { memoryMetrics } from '../memory/memory-metrics.js';
 import type { GuildPrefetchResult } from '../memory/guild-memory.service.js';
 import type { MemoryPrefetchResult } from '../memory/memory.service.js';
@@ -196,13 +197,25 @@ export class PromptAssembler {
     }
 
     sections.push(
-      `[User: ${params.currentMessage.authorName} (@${params.currentMessage.authorUsername}) | TZ: ${params.userTimezone}]`,
+      `[User: ${formatUserIdentity({
+        id: params.currentMessage.authorId,
+        username: params.currentMessage.authorUsername,
+        displayName: params.currentMessage.authorName,
+        nickname: params.currentMessage.authorNickname,
+        globalName: params.currentMessage.authorGlobalName,
+      })} | TZ: ${params.userTimezone}]`,
     );
 
     if (params.currentMessage.replyContext) {
       const r = params.currentMessage.replyContext;
       const replyLines = [
-        `[Replying to ${r.authorName} (@${r.authorUsername}) | Sent: ${r.timestampIso}]`,
+        `[Replying to ${formatUserIdentity({
+          id: r.authorId,
+          username: r.authorUsername,
+          displayName: r.authorName,
+          nickname: r.authorNickname,
+          globalName: r.authorGlobalName,
+        })} | Sent: ${r.timestampIso}]`,
         r.content,
       ];
       if (r.embedsText) replyLines.push(r.embedsText);

@@ -52,13 +52,40 @@ describe('SummaryService (/summary command + summary tool) & Burst Shedding', ()
       mode: 'command',
     });
 
+    // Compact transcripts inline directly (saves Files API round-trips & works on Gemma 4)
     expect(res.ok).toBe(true);
-    expect(res.uploadedAsTxtFile).toBe(true);
+    expect(res.uploadedAsTxtFile).toBe(false);
     expect(res.messageCount).toBe(2);
     expect(discord.fetchRecentTextMessages).toHaveBeenCalledWith('ch-1', 'u-1', 100);
+    expect(files.uploadTextBuffer).not.toHaveBeenCalled();
+    expect(seen[0]!.systemInstruction).toContain('neutral summarizer');
+
+    // Large transcripts (>12K chars) upload as .txt via Gemini Files API and clean up
+    const largeDiscord = {
+      fetchRecentTextMessages: vi.fn().mockResolvedValue({
+        ok: true,
+        data: {
+          channelName: 'general',
+          messages: Array.from({ length: 40 }, (_, i) => ({
+            id: String(i + 1),
+            authorName: i % 2 === 0 ? 'Alice' : 'Bob',
+            content: `long discussion message ${i + 1}: ${'x'.repeat(900)}`,
+            timestampIso: '2026-11-29T12:00:00.000Z',
+          })),
+        },
+      }),
+    } as unknown as IDiscordActionsPort;
+    const largeSvc = new SummaryService(largeDiscord, makeMockLlm(seen), files);
+    const largeRes = await largeSvc.summarizeChat({
+      channelId: 'ch-1',
+      callerUserId: 'u-1',
+      count: 250,
+      mode: 'command',
+    });
+    expect(largeRes.ok).toBe(true);
+    expect(largeRes.uploadedAsTxtFile).toBe(true);
     expect(files.uploadTextBuffer).toHaveBeenCalledOnce();
     expect(files.deleteFile).toHaveBeenCalledWith('files/txt-123');
-    expect(seen[0]!.systemInstruction).toContain('neutral summarizer');
   });
 
   it('handles Discord message links (50 above & 50 below) including when 0 messages exist above or below', async () => {

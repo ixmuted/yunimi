@@ -71,6 +71,7 @@ export const envSchema = z
           .filter(Boolean),
       ),
     ENABLE_MEMORY: booleanEnv(true),
+    AUTO_RUN_MIGRATIONS: booleanEnv(true),
     MEMORY_EXTRACTOR_MODE: z.enum(['gemma', 'batch']).default('gemma'),
     GEMMA_EXTRACT_MODEL: z.string().trim().min(1).default('gemma-4-26b-a4b-it'),
     GEMMA_CONSOLIDATE_MODEL: z.string().trim().min(1).default('gemma-4-31b-it'),

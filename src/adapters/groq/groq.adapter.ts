@@ -16,6 +16,13 @@ import type {
 } from '../../core/ports/llm.port.js';
 import { logger } from '../../shared/logger.js';
 
+export class GroqExhaustedError extends Error {
+  constructor(message: string, public override readonly cause?: unknown) {
+    super(message);
+    this.name = 'GroqExhaustedError';
+  }
+}
+
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const DEFAULT_COOLDOWN_MS = 60_000;
 const AUTH_QUARANTINE_MS = 6 * 60 * 60_000;
@@ -241,7 +248,7 @@ export class GroqAdapter implements ILlmPort {
       return this.fallbackLlm.createInteraction(params);
     }
 
-    throw lastError ?? new Error('Groq API is not configured and no fallback LLM is available');
+    throw new GroqExhaustedError('All Groq fast models failed or no Groq API key is configured', lastError);
   }
 
   async *streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent> {
@@ -348,7 +355,7 @@ export class GroqAdapter implements ILlmPort {
       return;
     }
 
-    throw lastError ?? new Error('Groq API is not configured and no fallback LLM is available');
+    throw new GroqExhaustedError('All Groq fast models failed or no Groq API key is configured', lastError);
   }
 
   async deleteInteraction(_interactionId: string): Promise<void> {
