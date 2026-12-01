@@ -5,6 +5,7 @@ import {
   type GeminiWebhookRouteOptions,
 } from './routes/gemini-webhook.route.js';
 import { healthRoute, type HealthRouteOptions } from './routes/health.route.js';
+import { legalRoute } from './routes/legal.route.js';
 
 export interface HttpServerConfig {
   host?: string;
@@ -39,6 +40,7 @@ export function createHttpServer(config: HttpServerConfig): HttpServerHandle {
   });
 
   void app.register(healthRoute, config.health);
+  void app.register(legalRoute);
   void app.register(geminiWebhookRoute, config.webhook);
 
   return {

@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import type { Client } from 'discord.js';
 import { healthRoute, type HealthStatsSnapshot } from '../../src/http/routes/health.route.js';
+import { legalRoute } from '../../src/http/routes/legal.route.js';
 import { memoryMetrics } from '../../src/core/memory/memory-metrics.js';
 
 function makeBaseStats(overrides: Partial<HealthStatsSnapshot> = {}): HealthStatsSnapshot {
@@ -81,6 +82,42 @@ describe('HTTP /health route', () => {
     const res = await app.inject({ method: 'GET', url: '/health' });
     expect(res.statusCode).toBe(200);
     expect(res.json().status).toBe('degraded');
+    await app.close();
+  });
+});
+
+describe('HTTP legal routes (/privacy, /terms, /tos)', () => {
+  it('serves CSP-nonced Privacy Policy HTML at /privacy with no inline event handlers', async () => {
+    const app = Fastify();
+    await app.register(legalRoute);
+
+    const res = await app.inject({ method: 'GET', url: '/privacy' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/html');
+    const csp = String(res.headers['content-security-policy'] ?? '');
+    expect(csp).toContain("script-src 'nonce-");
+    expect(csp).toContain("style-src 'nonce-");
+
+    const html = res.body;
+    expect(html).toContain('Privacy Policy — Yunimi');
+    expect(html).toContain('Minimal Fast Mode by default');
+    expect(html).toContain('Privacy Lattice');
+    expect(html).not.toMatch(/\sonclick=/i);
+    await app.close();
+  });
+
+  it('serves Terms of Service HTML at /terms and redirects /tos -> /terms', async () => {
+    const app = Fastify();
+    await app.register(legalRoute);
+
+    const termsRes = await app.inject({ method: 'GET', url: '/terms' });
+    expect(termsRes.statusCode).toBe(200);
+    expect(termsRes.body).toContain('Terms of Service — Yunimi');
+    expect(termsRes.body).toContain('Server Override');
+
+    const tosRes = await app.inject({ method: 'GET', url: '/tos' });
+    expect(tosRes.statusCode).toBe(301);
+    expect(tosRes.headers.location).toBe('/terms');
     await app.close();
   });
 });
