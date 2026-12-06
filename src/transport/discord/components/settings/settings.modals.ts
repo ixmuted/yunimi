@@ -85,21 +85,34 @@ export async function handleSettingsModalSubmit(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.USER_KEY_MODAL) {
+    const isOwnerServer = Boolean(
+      interaction.guildId && deps.ownerGuildIds?.has(interaction.guildId),
+    );
+    const isOwnerUser = Boolean(deps.ownerUserIds?.has(interaction.user.id));
+    const hasOwnerAccess = isOwnerServer || isOwnerUser;
+
     const groqRaw = interaction.fields
       .getTextInputValue(SETTINGS_CUSTOM_IDS.USER_KEY_GROQ_INPUT)
       .trim()
       .slice(0, 256);
-    const geminiRaw = interaction.fields
-      .getTextInputValue(SETTINGS_CUSTOM_IDS.USER_KEY_GEMINI_INPUT)
-      .trim()
-      .slice(0, 256);
+    let geminiRaw = '';
+    if (hasOwnerAccess) {
+      try {
+        geminiRaw = interaction.fields
+          .getTextInputValue(SETTINGS_CUSTOM_IDS.USER_KEY_GEMINI_INPUT)
+          .trim()
+          .slice(0, 256);
+      } catch {
+        geminiRaw = '';
+      }
+    }
 
     // Defer before live provider verification so Discord's 3s interaction window is never exceeded
     await interaction.deferReply({ flags: v2EphemeralFlags() });
 
     const [groqCheck, geminiCheck] = await Promise.all([
       verifyCustomApiKey('groq', groqRaw),
-      verifyCustomApiKey('gemini', geminiRaw),
+      hasOwnerAccess ? verifyCustomApiKey('gemini', geminiRaw) : Promise.resolve({ ok: true, error: undefined }),
     ]);
 
     const validationErrors = [groqCheck.error, geminiCheck.error].filter(Boolean);
@@ -112,7 +125,7 @@ export async function handleSettingsModalSubmit(
 
     await deps.settingsService.updateUserSettings(interaction.user.id, {
       customGroqApiKey: groqRaw || null,
-      customGeminiApiKey: geminiRaw || null,
+      ...(hasOwnerAccess ? { customGeminiApiKey: geminiRaw || null } : {}),
     });
     const statusNote =
       groqRaw || geminiRaw

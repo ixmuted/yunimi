@@ -132,24 +132,25 @@ export async function handleSettingsButton(
       groqInput.setValue(current.customGroqApiKey.slice(0, 256));
     }
 
-    const geminiInput = new TextInputBuilder()
-      .setCustomId(SETTINGS_CUSTOM_IDS.USER_KEY_GEMINI_INPUT)
-      .setLabel('Gemini API Key (blank = global key)')
-      .setStyle(TextInputStyle.Short)
-      .setPlaceholder('AIza... (leave empty to use global Gemini keys)')
-      .setRequired(false)
-      .setMaxLength(256);
-    if (current.customGeminiApiKey && current.customGeminiApiKey.trim().length > 0) {
-      geminiInput.setValue(current.customGeminiApiKey.slice(0, 256));
+    const rows = [new ActionRowBuilder<TextInputBuilder>().addComponents(groqInput)];
+    if (hasUserFeatureAccess) {
+      const geminiInput = new TextInputBuilder()
+        .setCustomId(SETTINGS_CUSTOM_IDS.USER_KEY_GEMINI_INPUT)
+        .setLabel('Gemini API Key (blank = global key)')
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder('AIza... (leave empty to use global Gemini keys)')
+        .setRequired(false)
+        .setMaxLength(256);
+      if (current.customGeminiApiKey && current.customGeminiApiKey.trim().length > 0) {
+        geminiInput.setValue(current.customGeminiApiKey.slice(0, 256));
+      }
+      rows.push(new ActionRowBuilder<TextInputBuilder>().addComponents(geminiInput));
     }
 
     const modal = new ModalBuilder()
       .setCustomId(SETTINGS_CUSTOM_IDS.USER_KEY_MODAL)
       .setTitle('Custom API Key')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(groqInput),
-        new ActionRowBuilder<TextInputBuilder>().addComponents(geminiInput),
-      );
+      .addComponents(...rows);
     await interaction.showModal(modal);
     return;
   }

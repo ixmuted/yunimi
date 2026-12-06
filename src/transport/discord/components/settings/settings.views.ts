@@ -130,7 +130,10 @@ export async function renderUserSettingsPage(
     const persLabel = user.customPersonality
       ? truncateText(user.customPersonality, 60)
       : 'Default';
-    const keyLabel = formatCustomKeyStatus(user.customGroqApiKey, user.customGeminiApiKey);
+    const keyLabel = formatCustomKeyStatus(
+      user.customGroqApiKey,
+      hasUserFeatureAccess ? user.customGeminiApiKey : null,
+    );
 
     container
       .addTextDisplayComponents(
