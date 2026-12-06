@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="banner.jpg" alt="Yunimi Banner" width="100%" />
+</p>
+
 # Yunimi
 
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24.17.0-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
