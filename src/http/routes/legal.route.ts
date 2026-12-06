@@ -15,8 +15,8 @@ let cachedLogoSvg: Buffer | null | undefined;
 function loadLogoSvg(): Buffer | null {
   if (cachedLogoSvg !== undefined) return cachedLogoSvg;
   const candidates = [
-    resolve(__dirname, '../../../logo.svg'),
-    resolve(process.cwd(), 'logo.svg'),
+    resolve(__dirname, '../../../public/logo.svg'),
+    resolve(process.cwd(), 'public/logo.svg'),
   ];
   for (const filePath of candidates) {
     try {
