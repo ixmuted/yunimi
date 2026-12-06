@@ -75,6 +75,21 @@ export function isGemmaModel(model: string): boolean {
   return model.startsWith('gemma-');
 }
 
+/**
+ * Gemini 4 models supporting Interactions API v1beta mid-conversation `system_input`
+ * (`added_tools` / `removed_tools` without invalidating prompt cache).
+ * Other models (including Gemma 4) return HTTP 400 if sent a `system_input` step.
+ */
+const MID_CONVERSATION_SYSTEM_INPUT_MODELS: ReadonlySet<string> = new Set([
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+]);
+
+export function supportsMidConversationSystemInput(model: string): boolean {
+  return MID_CONVERSATION_SYSTEM_INPUT_MODELS.has(model);
+}
+
 export function isGroqModel(model: string): boolean {
   return (
     model === MODELS.GROQ_GPT_OSS_20B ||

@@ -55,3 +55,23 @@ export function formatDateInTimezone(date: Date, timezone: string): string {
     timeZoneName: 'short',
   }).format(date);
 }
+
+export function formatMessageTimestamp(
+  dateOrIso: Date | string | undefined,
+  timezone: string = 'UTC',
+): string {
+  if (!dateOrIso) return '';
+  const date = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (Number.isNaN(date.getTime())) return '';
+  const safeTz = isValidIanaTimezone(timezone) ? timezone : 'UTC';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: safeTz,
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }).format(date);
+}

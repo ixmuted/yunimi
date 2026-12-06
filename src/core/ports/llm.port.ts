@@ -85,6 +85,15 @@ export type LlmStreamEvent =
   | { type: 'completed'; result: LlmInteractionResult }
   | { type: 'error'; code: string; message: string };
 
+export interface LlmMidConversationUpdate {
+  /** Optional text rule/note appended mid-session without breaking the prompt cache. */
+  text?: string;
+  /** Custom function tools to activate mid-session (excluded from top-level `tools`). */
+  addedTools?: readonly ToolDeclaration[];
+  /** Active custom function tool names to disable mid-session (kept in top-level `tools`). */
+  removedToolNames?: readonly string[];
+}
+
 export interface LlmCreateParams {
   model?: ModelId;
   /** Optional explicit fallback chain (e.g. GEMINI_REQUIRED_FALLBACK_CHAIN for SummaryService). */
@@ -95,6 +104,12 @@ export interface LlmCreateParams {
   statelessFallbackInput?: LlmTurnMessage[];
   previousInteractionId?: string;
   tools?: ToolDeclaration[];
+  /**
+   * Optional mid-conversation `system_input` step (Gemini 4 Interactions API v1beta):
+   * enables/disables custom function tools or appends rules without invalidating prompt cache.
+   * Automatically folded into top-level tools/system_instruction on Gemma 4 fallback.
+   */
+  systemInput?: LlmMidConversationUpdate;
   enableUrlContext?: boolean;
   enableGoogleSearch?: boolean;
   /** When false, Gemma fallback never uses native google_search (used for non-owner servers). */

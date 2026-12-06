@@ -4,6 +4,7 @@ import {
   MAX_OUTPUT_TOKENS,
   isGemmaModel,
   resolveWireThinkingLevel,
+  supportsMidConversationSystemInput,
   type ModelId,
 } from '../../config/models.config.js';
 import {
@@ -14,6 +15,7 @@ import type {
   LlmCitation,
   LlmCreateParams,
   LlmMessagePart,
+  LlmMidConversationUpdate,
   LlmTurnMessage,
   LlmUsage,
   ToolDeclaration,
@@ -403,6 +405,41 @@ export function shouldFallbackToNextModel(error: unknown): boolean {
  * - Gemma 4 strips built-in tools (`url_context`, `file_search`, and `google_search` when custom tools exist).
  * - Sanitizes custom function schemas (strips `$schema`, `additionalProperties`, empty `properties`/`required`).
  */
+/**
+ * Serializes a Gemini 4 Interactions API v1beta mid-conversation `system_input` step
+ * supporting dynamic `added_tools` and `removed_tools` without invalidating prompt cache.
+ */
+export function serializeSystemInputStep(
+  update: LlmMidConversationUpdate,
+): Record<string, unknown> | null {
+  const text = update.text?.trim();
+  const removedNames = Array.from(
+    new Set((update.removedToolNames ?? []).map((n) => n.trim()).filter(Boolean)),
+  );
+  const addedTools = (update.addedTools ?? []).filter((t) => t.name.trim().length > 0);
+
+  if (!text && removedNames.length === 0 && addedTools.length === 0) {
+    return null;
+  }
+
+  const step: Record<string, unknown> = { type: 'system_input' };
+  if (text) {
+    step.content = [{ type: 'text', text }];
+  }
+  if (removedNames.length > 0) {
+    step.removed_tools = removedNames.map((name) => ({ type: 'function', name }));
+  }
+  if (addedTools.length > 0) {
+    step.added_tools = addedTools.map((tool) => ({
+      type: 'function',
+      name: tool.name,
+      description: tool.description,
+      parameters: sanitizeToolParameters(tool.parameters),
+    }));
+  }
+  return step;
+}
+
 export function buildModelAwareInteractionPayload(
   params: LlmCreateParams,
   targetModel: ModelId,
@@ -494,10 +531,59 @@ export function buildModelAwareInteractionPayload(
       ? params.statelessFallbackInput
       : params.input;
 
+  let systemInstruction = params.systemInstruction;
+  const serializedSteps = serializeInput(turns, targetModel, opts?.stripImagesOnGemma ?? false);
+
+  if (params.systemInput) {
+    const canUseSystemInput = supportsMidConversationSystemInput(targetModel);
+    if (canUseSystemInput) {
+      // Interactions API rule: place at most one system_input directly before a user_input step,
+      // never during a function_result loop step. Top-level `tools` MUST remain unchanged.
+      const isFunctionResultStep = serializedSteps.some((st) => st.type === 'function_result');
+      const firstUserIdx = serializedSteps.findIndex((st) => st.type === 'user_input');
+      if (!isFunctionResultStep && firstUserIdx !== -1) {
+        const sysStep = serializeSystemInputStep(params.systemInput);
+        if (sysStep) {
+          serializedSteps.splice(firstUserIdx, 0, sysStep);
+        }
+      }
+    } else {
+      // Models without `system_input` support (e.g. Gemma 4): fold tool deltas and text into
+      // the stateless top-level tools & system_instruction so fallback never triggers HTTP 400.
+      const removedSet = new Set(params.systemInput.removedToolNames ?? []);
+      if (removedSet.size > 0) {
+        for (let i = toolsList.length - 1; i >= 0; i--) {
+          const t = toolsList[i];
+          if (t?.type === 'function' && typeof t.name === 'string' && removedSet.has(t.name)) {
+            toolsList.splice(i, 1);
+          }
+        }
+      }
+      for (const added of params.systemInput.addedTools ?? []) {
+        const alreadyPresent = toolsList.some(
+          (t) => t.type === 'function' && t.name === added.name,
+        );
+        if (!alreadyPresent) {
+          toolsList.push({
+            type: 'function',
+            name: added.name,
+            description: added.description,
+            parameters: sanitizeToolParameters(added.parameters),
+          });
+        }
+      }
+      if (params.systemInput.text?.trim()) {
+        systemInstruction = `${systemInstruction}
+
+${params.systemInput.text.trim()}`;
+      }
+    }
+  }
+
   const payload: Record<string, unknown> = {
     model: targetModel,
-    system_instruction: params.systemInstruction,
-    input: serializeInput(turns, targetModel, opts?.stripImagesOnGemma ?? false),
+    system_instruction: systemInstruction,
+    input: serializedSteps,
     stream,
     safety_settings: params.safetySettings ?? GEMINI_SAFETY_SETTINGS,
     generation_config: {

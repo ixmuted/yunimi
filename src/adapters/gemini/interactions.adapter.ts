@@ -26,6 +26,7 @@ import {
   getRawInteractions,
   safeParseToolArgs,
   sanitizeToolParameters,
+  serializeSystemInputStep,
   shouldFallbackToNextModel,
   stripGemmaGhostThoughts,
   type PendingToolStep,
@@ -36,6 +37,7 @@ export {
   GemmaStreamThoughtFilter,
   buildModelAwareInteractionPayload,
   sanitizeToolParameters,
+  serializeSystemInputStep,
   shouldFallbackToNextModel,
   stripGemmaGhostThoughts,
 };

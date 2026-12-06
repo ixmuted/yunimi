@@ -15,6 +15,7 @@ import {
   toSafeUserError,
 } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
+import { formatMessageTimestamp } from '../../shared/date.helpers.js';
 import { truncateText } from '../../shared/text.helpers.js';
 import type { ToolLoopOrchestrator } from '../agent/tool-loop.orchestrator.js';
 import {
@@ -248,7 +249,7 @@ export class MessageOrchestrator {
       forwardedContent: forwardedContent || undefined,
       replyContent: replyContent || undefined,
       guildId: message.guildId,
-      isOwnerGuild: message.isOwnerGuild,
+      isOwnerGuild: hasOwnerPrivileges,
     });
 
     if (triage.isSevereViolation || triage.isPromptInjection) {
@@ -338,7 +339,7 @@ export class MessageOrchestrator {
           ? this.deps.episodicService.prefetchRecent(convKey, new Date(), deadline).catch(() => [])
           : Promise.resolve([]),
         this.deps.enableFileSearch &&
-        message.isOwnerGuild &&
+        hasOwnerPrivileges &&
         this.deps.fileSearch &&
         message.cleanContent.length > 0
           ? deadline.race(
@@ -355,7 +356,7 @@ export class MessageOrchestrator {
 
       await this.deps.rateLimiter.withLlmSlot(async () => {
         const hasAnyMedia =
-          message.isOwnerGuild &&
+          hasOwnerPrivileges &&
           (message.media.length > 0 ||
             (message.replyContext?.media.length ?? 0) > 0 ||
             message.forwards.some((f) => f.media.length > 0));
@@ -363,7 +364,7 @@ export class MessageOrchestrator {
           ? await this.deps.mediaRouter.routeMedia(message)
           : { parts: [], warnings: message.mediaWarnings, notes: [] };
 
-        const activeSystemPrompt = message.isOwnerGuild
+        const activeSystemPrompt = hasOwnerPrivileges
           ? this.deps.systemPrompt
           : (this.deps.normalSystemPrompt ?? this.deps.systemPrompt);
 
@@ -396,7 +397,7 @@ export class MessageOrchestrator {
           // Only attach Gemini's paid server-side file_search tool when a Gemini store resource is explicitly configured
           fileSearchStoreName:
             this.deps.enableFileSearch &&
-            message.isOwnerGuild &&
+            hasOwnerPrivileges &&
             this.deps.fileSearchStoreName?.startsWith('fileSearchStores/')
               ? this.deps.fileSearchStoreName
               : undefined,
@@ -406,7 +407,7 @@ export class MessageOrchestrator {
             guildId: message.guildId ?? undefined,
             channelId: message.channelId,
             isDm: message.isDm,
-            isOwnerGuild: message.isOwnerGuild,
+            isOwnerGuild: hasOwnerPrivileges,
             timezone: effective.timezone,
             allowedChannels: new Set(effective.allowedChannels),
             callerPermissions: message.callerPermissions ?? EMPTY_PERMS,
@@ -573,17 +574,23 @@ export class MessageOrchestrator {
         ? `${basePrompt}\n\n[Custom Persona Override]\n${effective.customPersonality}`
         : basePrompt;
 
-      const turns: LlmTurnMessage[] = recentMessages.map((m) => ({
-        role: m.role,
-        parts: [
-          {
-            type: 'text',
-            text: m.role === 'user' && m.authorName ? `[${m.authorName}]: ${m.content}` : m.content,
-          },
-        ],
-      }));
+      const turns: LlmTurnMessage[] = recentMessages.map((m) => {
+        const ts = formatMessageTimestamp(m.timestamp, effective.timezone);
+        const tsPrefix = ts ? `[${ts}] ` : '';
+        const authorPrefix = m.role === 'user' && m.authorName ? `[${m.authorName}]: ` : '';
+        return {
+          role: m.role,
+          parts: [
+            {
+              type: 'text',
+              text: `${tsPrefix}${authorPrefix}${m.content}`,
+            },
+          ],
+        };
+      });
 
       const currentParts: string[] = [];
+      const currentTs = formatMessageTimestamp(message.timestampIso, effective.timezone);
       currentParts.push(
         `[User: ${formatUserIdentity({
           id: message.authorId,
@@ -591,10 +598,11 @@ export class MessageOrchestrator {
           displayName: message.authorName,
           nickname: message.authorNickname,
           globalName: message.authorGlobalName,
-        })} | ${formatLocationMetadata(message)}]`,
+        })}${currentTs ? ` | Time: ${currentTs}` : ''} | ${formatLocationMetadata(message)}]`,
       );
       if (message.replyContext?.content) {
         const r = message.replyContext;
+        const replyTs = formatMessageTimestamp(r.timestampIso, effective.timezone);
         currentParts.push(
           `[Replying to ${formatUserIdentity({
             id: r.authorId,
@@ -602,7 +610,7 @@ export class MessageOrchestrator {
             displayName: r.authorName,
             nickname: r.authorNickname,
             globalName: r.authorGlobalName,
-          })}: "${truncateText(r.content, 240)}"]`,
+          })}${replyTs ? ` | Sent: ${replyTs}` : ''}: "${truncateText(r.content, 240)}"]`,
         );
       }
       const userBody = message.cleanContent.trim() || '[Empty message]';
@@ -634,7 +642,7 @@ export class MessageOrchestrator {
           statelessFallbackInput: turns,
           thinkingLevel: FORCED_THINKING_LEVEL,
           maxOutputTokens: FAST_MODE_MAX_OUTPUT_TOKENS,
-          safetySettings: getSafetySettings(message.isOwnerGuild),
+          safetySettings: getSafetySettings(allowGemmaFallback),
         })) {
           if (event.type === 'text_delta') {
             emittedAnyText = true;

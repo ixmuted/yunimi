@@ -109,7 +109,12 @@ export class DiscordMessageNormalizer {
     isDirectMention: boolean,
     prefetchedReference?: Message | null,
   ): Promise<{ normalized: NormalizedMessage; isTextOnlyMediaBlocked: boolean }> {
-    const capability = this.capabilityGate.evaluate(message.guildId);
+    const baseCapability = this.capabilityGate.evaluate(message.guildId);
+    const isOwnerUser = this.ownerUserIds.has(message.author.id);
+    const capability =
+      isOwnerUser && !baseCapability.allowMedia
+        ? { ...baseCapability, allowMedia: true }
+        : baseCapability;
     const guildName = message.guild?.name ?? undefined;
     const channelName =
       message.guildId && 'name' in message.channel && typeof message.channel.name === 'string'

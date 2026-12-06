@@ -92,4 +92,98 @@ describe('Gemma 4 Fallback & Interactions Payload', () => {
     expect(res.modelUsed).toBe('gemma-4-26b-a4b-it');
     expect(res.text).toBe('Hi from 26B!');
   });
+
+  it('emits mid-conversation system_input (added_tools/removed_tools) on Gemini 4 and folds cleanly on Gemma 4', () => {
+    const baseTools = [
+      {
+        name: 'time_schedule',
+        description: 'Time tools',
+        parameters: { type: 'object', properties: { action: { type: 'string' } } },
+      },
+      {
+        name: 'memory',
+        description: 'Memory tools',
+        parameters: { type: 'object', properties: { action: { type: 'string' } } },
+      },
+    ];
+    const extraTool = {
+      name: 'summary',
+      description: 'Summarize chat',
+      parameters: { type: 'object', properties: { action: { type: 'string' } } },
+    };
+
+    const geminiPayload = buildModelAwareInteractionPayload(
+      {
+        systemInstruction: 'base sys',
+        input: [{ role: 'user', parts: [{ type: 'text', text: 'summarize this' }] }],
+        previousInteractionId: 'prev-1',
+        tools: baseTools,
+        systemInput: {
+          text: 'Memory paused for this turn.',
+          removedToolNames: ['memory'],
+          addedTools: [extraTool],
+        },
+        thinkingLevel: 'low',
+      },
+      'gemini-4-hydrogen',
+      false,
+    );
+
+    const geminiSteps = geminiPayload.input as Array<Record<string, unknown>>;
+    expect(geminiSteps[0]?.type).toBe('system_input');
+    expect(geminiSteps[0]?.removed_tools).toEqual([{ type: 'function', name: 'memory' }]);
+    expect((geminiSteps[0]?.added_tools as Array<Record<string, unknown>>)?.[0]?.name).toBe('summary');
+    expect(geminiSteps[1]?.type).toBe('user_input');
+    // Top-level tools must stay unchanged on Gemini 4 to preserve prompt cache
+    expect((geminiPayload.tools as Array<Record<string, unknown>>).map((t) => t.name)).toEqual([
+      'time_schedule',
+      'memory',
+    ]);
+
+    // Never emit system_input during a function_result loop step
+    const toolResultPayload = buildModelAwareInteractionPayload(
+      {
+        systemInstruction: 'base sys',
+        input: [
+          {
+            role: 'tool',
+            parts: [{ type: 'function_result', callId: 'c1', name: 'time_schedule', result: { ok: true } }],
+          },
+        ],
+        previousInteractionId: 'prev-1',
+        tools: baseTools,
+        systemInput: { text: 'should not emit on tool result', removedToolNames: ['memory'] },
+        thinkingLevel: 'low',
+      },
+      'gemini-4-hydrogen',
+      false,
+    );
+    expect((toolResultPayload.input as Array<Record<string, unknown>>).some((st) => st.type === 'system_input')).toBe(
+      false,
+    );
+
+    // Gemma 4 does NOT support system_input -> folds into top-level tools & system_instruction
+    const gemmaPayload = buildModelAwareInteractionPayload(
+      {
+        systemInstruction: 'base sys',
+        input: [{ role: 'user', parts: [{ type: 'text', text: 'summarize this' }] }],
+        tools: baseTools,
+        systemInput: {
+          text: 'Memory paused for this turn.',
+          removedToolNames: ['memory'],
+          addedTools: [extraTool],
+        },
+        thinkingLevel: 'low',
+      },
+      'gemma-4-31b-it',
+      false,
+    );
+    const gemmaSteps = gemmaPayload.input as Array<Record<string, unknown>>;
+    expect(gemmaSteps.some((st) => st.type === 'system_input')).toBe(false);
+    expect((gemmaPayload.tools as Array<Record<string, unknown>>).map((t) => t.name)).toEqual([
+      'time_schedule',
+      'summary',
+    ]);
+    expect(String(gemmaPayload.system_instruction)).toContain('Memory paused for this turn.');
+  });
 });

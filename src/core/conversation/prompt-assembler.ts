@@ -1,4 +1,5 @@
 import { LIMITS } from '../../config/limits.config.js';
+import { formatMessageTimestamp } from '../../shared/date.helpers.js';
 import { truncateText } from '../../shared/text.helpers.js';
 import { formatUserIdentity } from '../../transport/discord/ingestion/mention.resolver.js';
 import { memoryMetrics } from '../memory/memory-metrics.js';
@@ -195,14 +196,19 @@ export class PromptAssembler {
       params.currentMessage.messageId,
     ).slice(-LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
     for (const msg of windowed) {
-      const prefix =
+      const ts = formatMessageTimestamp(msg.timestamp, params.userTimezone);
+      const tsPrefix = ts ? `[${ts}] ` : '';
+      const authorPrefix =
         msg.role === 'user' && msg.authorName ? `[${msg.authorName}]: ` : '';
       turns.push({
         role: msg.role,
         parts: [
           {
             type: 'text',
-            text: truncateText(`${prefix}${msg.content}`, LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE),
+            text: truncateText(
+              `${tsPrefix}${authorPrefix}${msg.content}`,
+              LIMITS.CONTEXT.MAX_CHARS_PER_MESSAGE,
+            ),
           },
         ],
       });
@@ -227,6 +233,7 @@ export class PromptAssembler {
       );
     }
 
+    const currentTs = formatMessageTimestamp(params.currentMessage.timestampIso, params.userTimezone);
     sections.push(
       `[User: ${formatUserIdentity({
         id: params.currentMessage.authorId,
@@ -234,7 +241,7 @@ export class PromptAssembler {
         displayName: params.currentMessage.authorName,
         nickname: params.currentMessage.authorNickname,
         globalName: params.currentMessage.authorGlobalName,
-      })} | TZ: ${params.userTimezone} | ${formatLocationMetadata(params.currentMessage)}]`,
+      })}${currentTs ? ` | Time: ${currentTs}` : ''} | TZ: ${params.userTimezone} | ${formatLocationMetadata(params.currentMessage)}]`,
     );
 
     if (params.currentMessage.replyContext) {
@@ -246,7 +253,7 @@ export class PromptAssembler {
           displayName: r.authorName,
           nickname: r.authorNickname,
           globalName: r.authorGlobalName,
-        })} | Sent: ${r.timestampIso}]`,
+        })} | Sent: ${formatMessageTimestamp(r.timestampIso, params.userTimezone) || r.timestampIso}]`,
         r.content,
       ];
       if (r.embedsText) replyLines.push(r.embedsText);
@@ -257,7 +264,7 @@ export class PromptAssembler {
     if (params.currentMessage.forwards.length > 0) {
       params.currentMessage.forwards.forEach((fwd, idx) => {
         const hdr = fwd.timestampIso
-          ? `[Forwarded #${idx + 1} | Sent: ${fwd.timestampIso}]`
+          ? `[Forwarded #${idx + 1} | Sent: ${formatMessageTimestamp(fwd.timestampIso, params.userTimezone) || fwd.timestampIso}]`
           : `[Forwarded #${idx + 1}]`;
         const body = [fwd.content, fwd.embedsText, fwd.componentsText]
           .filter(Boolean)
