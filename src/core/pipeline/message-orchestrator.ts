@@ -575,7 +575,8 @@ export class MessageOrchestrator {
         : basePrompt;
 
       const turns: LlmTurnMessage[] = recentMessages.map((m) => {
-        const ts = formatMessageTimestamp(m.timestamp, effective.timezone);
+        // Only prefix user turns with timestamps so the model never mimics `[timestamp]` in its own replies
+        const ts = m.role === 'user' ? formatMessageTimestamp(m.timestamp, effective.timezone) : '';
         const tsPrefix = ts ? `[${ts}] ` : '';
         const authorPrefix = m.role === 'user' && m.authorName ? `[${m.authorName}]: ` : '';
         return {
@@ -590,7 +591,8 @@ export class MessageOrchestrator {
       });
 
       const currentParts: string[] = [];
-      const currentTs = formatMessageTimestamp(message.timestampIso, effective.timezone);
+      const userTs = formatMessageTimestamp(message.timestampIso, effective.timezone);
+      const tokyoTs = formatMessageTimestamp(message.timestampIso, 'Asia/Tokyo');
       currentParts.push(
         `[User: ${formatUserIdentity({
           id: message.authorId,
@@ -598,7 +600,7 @@ export class MessageOrchestrator {
           displayName: message.authorName,
           nickname: message.authorNickname,
           globalName: message.authorGlobalName,
-        })}${currentTs ? ` | Time: ${currentTs}` : ''} | ${formatLocationMetadata(message)}]`,
+        })}${userTs ? ` | User Time: ${userTs} (${effective.timezone})` : ''}${tokyoTs ? ` | Tokyo Time: ${tokyoTs}` : ''} | ${formatLocationMetadata(message)}]`,
       );
       if (message.replyContext?.content) {
         const r = message.replyContext;

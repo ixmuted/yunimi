@@ -196,7 +196,9 @@ export class PromptAssembler {
       params.currentMessage.messageId,
     ).slice(-LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
     for (const msg of windowed) {
-      const ts = formatMessageTimestamp(msg.timestamp, params.userTimezone);
+      // Only prefix user turns with timestamps so the model never mimics `[timestamp]` in its own replies
+      const ts =
+        msg.role === 'user' ? formatMessageTimestamp(msg.timestamp, params.userTimezone) : '';
       const tsPrefix = ts ? `[${ts}] ` : '';
       const authorPrefix =
         msg.role === 'user' && msg.authorName ? `[${msg.authorName}]: ` : '';
@@ -233,7 +235,8 @@ export class PromptAssembler {
       );
     }
 
-    const currentTs = formatMessageTimestamp(params.currentMessage.timestampIso, params.userTimezone);
+    const userTs = formatMessageTimestamp(params.currentMessage.timestampIso, params.userTimezone);
+    const tokyoTs = formatMessageTimestamp(params.currentMessage.timestampIso, 'Asia/Tokyo');
     sections.push(
       `[User: ${formatUserIdentity({
         id: params.currentMessage.authorId,
@@ -241,7 +244,7 @@ export class PromptAssembler {
         displayName: params.currentMessage.authorName,
         nickname: params.currentMessage.authorNickname,
         globalName: params.currentMessage.authorGlobalName,
-      })}${currentTs ? ` | Time: ${currentTs}` : ''} | TZ: ${params.userTimezone} | ${formatLocationMetadata(params.currentMessage)}]`,
+      })}${userTs ? ` | User Time: ${userTs} (${params.userTimezone})` : ` | TZ: ${params.userTimezone}`}${tokyoTs ? ` | Tokyo Time: ${tokyoTs}` : ''} | ${formatLocationMetadata(params.currentMessage)}]`,
     );
 
     if (params.currentMessage.replyContext) {

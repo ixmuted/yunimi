@@ -669,9 +669,11 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     );
 
     expect(seenInputs[0]).toContain('Location: DM');
-    expect(seenInputs[0]).toContain('Time: ');
+    expect(seenInputs[0]).toContain('User Time: ');
+    expect(seenInputs[0]).toContain('Tokyo Time: ');
     expect(seenInputs[1]).toContain('Location: Server (Cool Server) | Channel: #general');
-    expect(seenInputs[1]).toContain('Time: ');
+    expect(seenInputs[1]).toContain('User Time: ');
+    expect(seenInputs[1]).toContain('Tokyo Time: ');
     expect(triageSpy).not.toHaveBeenCalled();
     expect(gemmaSpy).not.toHaveBeenCalled();
     expect(finalized).toEqual(['ok', 'ok']);
@@ -719,9 +721,12 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     expect(assembled.turns).toHaveLength(3);
     const histText = assembled.turns[0]?.parts[0];
     expect(histText?.type === 'text' ? histText.text : '').toMatch(/^\[.+\] \[A\]: first-dup$/);
+    const modelHistText = assembled.turns[1]?.parts[0];
+    expect(modelHistText?.type === 'text' ? modelHistText.text : '').toBe('reply-1');
     const curText = assembled.turns[2]?.parts[0];
     const curStr = curText?.type === 'text' ? curText.text : '';
     expect(curStr).toContain('Location: Server (Lab) | Channel: #bot-spam');
-    expect(curStr).toContain('Time: ');
+    expect(curStr).toContain('User Time: ');
+    expect(curStr).toContain('Tokyo Time: ');
   });
 });
