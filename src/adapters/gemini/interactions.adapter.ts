@@ -94,18 +94,21 @@ export class GeminiInteractionsAdapter implements ILlmPort {
 
   async createInteraction(params: LlmCreateParams): Promise<LlmInteractionResult> {
     const models = this.resolveModelOrder(params.model, params.fallbackChain);
+    const activePool = params.customApiKey?.trim()
+      ? new GeminiKeyPool({ apiKeys: [params.customApiKey.trim()] })
+      : this.pool;
     let lastError: unknown;
 
-    const keyOrder = this.pool.getCandidateKeyIndices();
+    const keyOrder = activePool.getCandidateKeyIndices();
     for (let k = 0; k < keyOrder.length; k++) {
       const keyIndex = keyOrder[k]!;
       const isKeyFallback = k > 0;
 
       for (let i = 0; i < models.length; i++) {
-        if (!this.pool.isKeyAvailable(keyIndex)) break;
+        if (!activePool.isKeyAvailable(keyIndex)) break;
         const targetModel = models[i]!;
         const isModelFallback = i > 0;
-        const lease = this.pool.acquireForKey(keyIndex, targetModel);
+        const lease = activePool.acquireForKey(keyIndex, targetModel);
         if (!lease) continue;
         const payload = buildModelAwareInteractionPayload(params, targetModel, false, {
           stateless: (isModelFallback || isKeyFallback) && Boolean(params.previousInteractionId),
@@ -116,7 +119,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             string,
             unknown
           >;
-          this.pool.reportSuccess(lease);
+          activePool.reportSuccess(lease);
 
           const interactionId = String(raw['id'] ?? '');
           const steps = Array.isArray(raw['steps']) ? raw['steps'] : [];
@@ -175,7 +178,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
           return { interactionId, modelUsed: targetModel, text, toolCalls, citations, usage };
         } catch (err) {
           const classified = classifyGeminiError(err);
-          const poolAction = this.pool.reportFailure(lease, classified);
+          const poolAction = activePool.reportFailure(lease, classified);
           lastError = classified;
 
           if (!poolAction.shouldFailover) {
@@ -210,18 +213,21 @@ export class GeminiInteractionsAdapter implements ILlmPort {
 
   async *streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent> {
     const models = this.resolveModelOrder(params.model, params.fallbackChain);
+    const activePool = params.customApiKey?.trim()
+      ? new GeminiKeyPool({ apiKeys: [params.customApiKey.trim()] })
+      : this.pool;
     let lastError: unknown;
 
-    const keyOrder = this.pool.getCandidateKeyIndices();
+    const keyOrder = activePool.getCandidateKeyIndices();
     for (let k = 0; k < keyOrder.length; k++) {
       const keyIndex = keyOrder[k]!;
       const isKeyFallback = k > 0;
 
       for (let i = 0; i < models.length; i++) {
-        if (!this.pool.isKeyAvailable(keyIndex)) break;
+        if (!activePool.isKeyAvailable(keyIndex)) break;
         const targetModel = models[i]!;
         const isModelFallback = i > 0;
-        const lease = this.pool.acquireForKey(keyIndex, targetModel);
+        const lease = activePool.acquireForKey(keyIndex, targetModel);
         if (!lease) continue;
         const payload = buildModelAwareInteractionPayload(params, targetModel, true, {
           stateless: (isModelFallback || isKeyFallback) && Boolean(params.previousInteractionId),
@@ -234,7 +240,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
           )) as AsyncIterable<unknown>;
         } catch (err) {
           const classified = classifyGeminiError(err);
-          const poolAction = this.pool.reportFailure(lease, classified);
+          const poolAction = activePool.reportFailure(lease, classified);
           lastError = classified;
           if (!poolAction.shouldFailover) {
             throw classified;
@@ -417,7 +423,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
             yield { type: 'citation', citation: cit };
           }
 
-          this.pool.reportSuccess(lease);
+          activePool.reportSuccess(lease);
           logger.info(
             {
               model: targetModel,
@@ -446,7 +452,7 @@ export class GeminiInteractionsAdapter implements ILlmPort {
           return;
         } catch (err) {
           const classified = classifyGeminiError(err);
-          const poolAction = this.pool.reportFailure(lease, classified);
+          const poolAction = activePool.reportFailure(lease, classified);
           lastError = classified;
           if (!emittedAnyText && poolAction.shouldFailover) {
             logger.warn(

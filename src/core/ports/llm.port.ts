@@ -120,6 +120,8 @@ export interface LlmCreateParams {
   safetySettings?: readonly SafetySetting[];
   background?: boolean;
   flex?: boolean;
+  /** Optional per-user custom API key override (Groq or Gemini). Falls back to global keys if omitted. */
+  customApiKey?: string;
   signal?: AbortSignal;
 }
 

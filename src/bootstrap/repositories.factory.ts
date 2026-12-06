@@ -12,6 +12,7 @@ import { MongoReminderRepository } from '../adapters/mongo/repositories/reminder
 import { MongoSocialGraphRepository } from '../adapters/mongo/repositories/social-graph.repo.js';
 import { MongoUserRepository } from '../adapters/mongo/repositories/user.repo.js';
 import { MongoUsageFlusher } from '../adapters/mongo/usage-flusher.js';
+import type { ApiKeyCryptoService } from '../shared/api-key-crypto.js';
 
 export interface AppRepositories {
   readonly conversationRepo: MongoConversationRepository;
@@ -30,11 +31,14 @@ export interface AppRepositories {
 }
 
 /** Instantiates all MongoDB repositories and the batched usage flusher. */
-export function createRepositories(mongo: MongoConnection): AppRepositories {
+export function createRepositories(
+  mongo: MongoConnection,
+  apiKeyCrypto?: ApiKeyCryptoService,
+): AppRepositories {
   const quotaRepo = new MongoQuotaRepository(mongo);
   return {
     conversationRepo: new MongoConversationRepository(mongo),
-    userRepo: new MongoUserRepository(mongo),
+    userRepo: new MongoUserRepository(mongo, apiKeyCrypto),
     guildRepo: new MongoGuildRepository(mongo),
     quotaRepo,
     idempotencyRepo: new MongoIdempotencyRepository(mongo),

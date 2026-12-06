@@ -10,8 +10,8 @@ export {
   renderUserSettingsPage,
   replyWithMainSettingsHub,
 } from './settings/settings.views.js';
+export { handleSettingsButton } from './settings/settings.handlers.js';
 export {
-  handleSettingsButton,
   handleSettingsChannelSelect,
   handleSettingsModalSubmit,
-} from './settings/settings.handlers.js';
+} from './settings/settings.modals.js';

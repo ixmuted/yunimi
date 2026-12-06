@@ -27,6 +27,8 @@ export interface EffectiveSettings {
   serverMemoryEnabled: boolean;
   serverChatHistory: boolean;
   customPersonality: string | null;
+  customGroqApiKey: string | null;
+  customGeminiApiKey: string | null;
   fastMode: boolean;
 }
 
@@ -42,6 +44,8 @@ const defaultUserSettings = (userId: string): UserSettings => ({
   memoryShowFooter: true,
   memoryVersion: 0,
   customPersonality: null,
+  customGroqApiKey: null,
+  customGeminiApiKey: null,
   fastMode: true,
   updatedAt: new Date(0),
 });
@@ -168,6 +172,8 @@ export class EffectiveSettingsService {
         serverOverride && guild?.customPersonality
           ? guild.customPersonality
           : (user.customPersonality ?? guild?.customPersonality ?? null),
+      customGroqApiKey: user.customGroqApiKey ?? null,
+      customGeminiApiKey: user.customGeminiApiKey ?? null,
       fastMode,
     };
   }

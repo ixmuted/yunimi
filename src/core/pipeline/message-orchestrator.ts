@@ -401,6 +401,7 @@ export class MessageOrchestrator {
             this.deps.fileSearchStoreName?.startsWith('fileSearchStores/')
               ? this.deps.fileSearchStoreName
               : undefined,
+          customApiKey: effective.customGeminiApiKey ?? undefined,
           streamHandle,
           toolContext: {
             userId: message.authorId,
@@ -644,6 +645,7 @@ export class MessageOrchestrator {
           statelessFallbackInput: turns,
           thinkingLevel: FORCED_THINKING_LEVEL,
           maxOutputTokens: FAST_MODE_MAX_OUTPUT_TOKENS,
+          customApiKey: effective.customGroqApiKey ?? undefined,
           safetySettings: getSafetySettings(allowGemmaFallback),
         })) {
           if (event.type === 'text_delta') {

@@ -729,4 +729,40 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     expect(curStr).toContain('User Time: ');
     expect(curStr).toContain('Tokyo Time: ');
   });
+
+  it('uses per-user customApiKey override in GroqAdapter when provided and defaults to global keys when omitted', async () => {
+    const authHeaders: string[] = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      authHeaders.push(headers.Authorization ?? '');
+      return makeSseResponse([
+        'data: {"id":"chatcmpl-ck","choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }) as unknown as typeof fetch;
+
+    const adapter = new GroqAdapter({
+      apiKeys: ['gsk_global_key'],
+      models: [MODELS.GROQ_GPT_OSS_20B],
+      fetchImpl: fetchMock,
+    });
+
+    for await (const _ev of adapter.streamInteraction({
+      systemInstruction: 'sys',
+      input: [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+      customApiKey: 'gsk_user_custom_1234',
+      thinkingLevel: 'low',
+    })) {
+      // consume
+    }
+    for await (const _ev of adapter.streamInteraction({
+      systemInstruction: 'sys',
+      input: [{ role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+      thinkingLevel: 'low',
+    })) {
+      // consume
+    }
+
+    expect(authHeaders).toEqual(['Bearer gsk_user_custom_1234', 'Bearer gsk_global_key']);
+  });
 });

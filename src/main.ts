@@ -41,6 +41,7 @@ import { createHttpServer } from './http/server.js';
 import { AppCleanerJob } from './jobs/app-cleaner.job.js';
 import { MemoryWatchdogJob } from './jobs/memory-watchdog.job.js';
 import { ReminderPollerJob } from './jobs/reminder-poller.job.js';
+import { ApiKeyCryptoService } from './shared/api-key-crypto.js';
 import { logger } from './shared/logger.js';
 import { createDiscordClient } from './transport/discord/client.factory.js';
 import {
@@ -153,7 +154,12 @@ async function bootstrap(): Promise<void> {
   const discordClient = createDiscordClient({ ownerGuildId: ownerGuildIds });
 
   // 2. Wire Repositories, Core Services & Gemini Adapters
-  const repos = createRepositories(mongo);
+  const apiKeyCrypto = await ApiKeyCryptoService.initialize({
+    rsaPrivateKeyPem: env.API_KEY_RSA_PRIVATE_KEY,
+    db,
+    masterSecret: `${env.MONGO_URI}:${env.DISCORD_TOKEN}`,
+  });
+  const repos = createRepositories(mongo, apiKeyCrypto);
   const settingsService = new EffectiveSettingsService(repos.userRepo, repos.guildRepo);
   const quotaService = new DailyQuotaService(repos.quotaRepo, repos.usageFlusher);
   const rateLimiter = new RateLimiterService();

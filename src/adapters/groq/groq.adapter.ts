@@ -188,7 +188,14 @@ export class GroqAdapter implements ILlmPort {
     this.cooldowns.set(bucket, Date.now() + ms);
   }
 
-  private getCandidates(): Array<{ keyIndex: number; apiKey: string; model: GroqModelId }> {
+  private getCandidates(
+    customApiKey?: string,
+  ): Array<{ keyIndex: number; apiKey: string; model: GroqModelId }> {
+    const custom = customApiKey?.trim();
+    if (custom) {
+      return this.models.map((model) => ({ keyIndex: -1, apiKey: custom, model }));
+    }
+
     const now = Date.now();
     const candidates: Array<{ keyIndex: number; apiKey: string; model: GroqModelId }> = [];
 
@@ -204,7 +211,7 @@ export class GroqAdapter implements ILlmPort {
   }
 
   async createInteraction(params: LlmCreateParams): Promise<LlmInteractionResult> {
-    const candidates = this.getCandidates();
+    const candidates = this.getCandidates(params.customApiKey);
     let lastError: unknown;
 
     for (const candidate of candidates) {
@@ -261,7 +268,7 @@ export class GroqAdapter implements ILlmPort {
   }
 
   async *streamInteraction(params: LlmCreateParams): AsyncIterable<LlmStreamEvent> {
-    const candidates = this.getCandidates();
+    const candidates = this.getCandidates(params.customApiKey);
     let lastError: unknown;
 
     for (const candidate of candidates) {
@@ -385,6 +392,10 @@ export class GroqAdapter implements ILlmPort {
     headers: Headers,
     candidate: { keyIndex: number; model: GroqModelId },
   ): void {
+    if (candidate.keyIndex < 0) {
+      logger.warn({ status, model: candidate.model }, 'Custom Groq API key request failed');
+      return;
+    }
     if (status === 401 || status === 403) {
       this.setCooldown(`key:${candidate.keyIndex}`, AUTH_QUARANTINE_MS);
       logger.error({ status, keyIndex: candidate.keyIndex }, 'Groq API key unauthorized; quarantined');

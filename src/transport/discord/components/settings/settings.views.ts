@@ -25,6 +25,21 @@ import {
   type SettingsUiDeps,
 } from './settings.helpers.js';
 
+function formatCustomKeyStatus(
+  groqKey?: string | null,
+  geminiKey?: string | null,
+): string {
+  const mask = (k: string): string => (k.length > 4 ? `...${k.slice(-4)}` : 'set');
+  const hasGroq = Boolean(groqKey?.trim());
+  const hasGemini = Boolean(geminiKey?.trim());
+  if (hasGroq && hasGemini) {
+    return `Groq (${mask(groqKey!.trim())}) + Gemini (${mask(geminiKey!.trim())})`;
+  }
+  if (hasGroq) return `Groq (${mask(groqKey!.trim())})`;
+  if (hasGemini) return `Gemini (${mask(geminiKey!.trim())})`;
+  return 'Global';
+}
+
 export function renderMainSettingsHub(
   canManageGuild: boolean,
   isOwnerServer = false,
@@ -115,6 +130,7 @@ export async function renderUserSettingsPage(
     const persLabel = user.customPersonality
       ? truncateText(user.customPersonality, 60)
       : 'Default';
+    const keyLabel = formatCustomKeyStatus(user.customGroqApiKey, user.customGeminiApiKey);
 
     container
       .addTextDisplayComponents(
@@ -169,7 +185,7 @@ export async function renderUserSettingsPage(
       .addSeparatorComponents(divider())
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          `**Timezone & Persona**\nTZ: \`${user.timezone}\`  •  Persona: \`${persLabel}\``,
+          `**Timezone, Persona & Custom Key**\nTZ: \`${user.timezone}\`  •  Persona: \`${persLabel}\`  •  Key: \`${keyLabel}\``,
         ),
       )
       .addActionRowComponents(
@@ -181,6 +197,10 @@ export async function renderUserSettingsPage(
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_OPEN)
             .setLabel('Persona')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(SETTINGS_CUSTOM_IDS.USER_KEY_OPEN)
+            .setLabel('Custom Key')
             .setStyle(ButtonStyle.Secondary),
           new ButtonBuilder()
             .setCustomId(SETTINGS_CUSTOM_IDS.USER_PERS_CLEAR)

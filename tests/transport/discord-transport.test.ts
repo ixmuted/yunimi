@@ -173,4 +173,53 @@ describe('Discord transport: GuildCapabilityGate, StreamPresenter & Settings UI'
     expect(regularDmUserP1).toContain('Always enabled (fast mode only)');
     expect(regularDmUserP2).not.toContain('View Memory');
   });
+
+  it('renders Custom Key button and masks saved Groq/Gemini keys (showing Global when cleared)', async () => {
+    let savedGroq: string | null = 'gsk_secret_9876';
+    const savedGemini: string | null = null;
+    const deps = {
+      settingsService: new EffectiveSettingsService(
+        {
+          getById: async (id) => ({
+            userId: id,
+            schemaVersion: 2,
+            timezone: 'UTC',
+            responseFormat: 'text',
+            continuousReply: false,
+            memoryEnabled: false,
+            memoryIncludeSensitive: false,
+            memoryShowFooter: true,
+            memoryVersion: 0,
+            customGroqApiKey: savedGroq,
+            customGeminiApiKey: savedGemini,
+            fastMode: true,
+            updatedAt: new Date(),
+          }),
+          upsert: vi.fn(),
+        },
+        { getById: async () => null, upsert: vi.fn() },
+      ),
+      quotaService: new DailyQuotaService(
+        { getDailyUsage: async () => null, getMonthlySpendUsd: async () => 0, bulkIncrementUsage: async () => undefined },
+        { enqueue: () => undefined, flush: async () => undefined, start: () => undefined, stop: async () => undefined },
+      ),
+      conversationRepo: {
+        getRecent: async () => [],
+        append: async () => undefined,
+        clear: async () => undefined,
+        clearByPrefix: async () => 0,
+      },
+      ownerGuildIds: new Set(['owner-guild']),
+    };
+
+    const withKey = JSON.stringify((await renderUserSettingsPage(1, 'u1', null, deps)).toJSON());
+    expect(withKey).toContain('Custom Key');
+    expect(withKey).toContain('Groq (...9876)');
+    expect(withKey).not.toContain('gsk_secret_9876');
+
+    savedGroq = null;
+    deps.settingsService.clearCaches();
+    const cleared = JSON.stringify((await renderUserSettingsPage(1, 'u1', null, deps)).toJSON());
+    expect(cleared).toContain('Key: `Global`');
+  });
 });

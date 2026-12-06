@@ -32,6 +32,7 @@ export interface ToolLoopRunParams {
   fileSearchStoreName?: string;
   streamHandle: StreamReplyHandle;
   toolContext: ToolExecutionContext;
+  customApiKey?: string;
   signal?: AbortSignal;
 }
 
@@ -100,6 +101,7 @@ export class ToolLoopOrchestrator {
         thinkingLevel: FORCED_THINKING_LEVEL,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         safetySettings: getSafetySettings(ctx.isOwnerGuild),
+        customApiKey: params.customApiKey,
         signal: params.signal,
       };
 

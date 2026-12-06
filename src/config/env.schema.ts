@@ -50,6 +50,8 @@ export const envSchema = z
     OWNER_GUILD_ID: z.string().trim().min(1, 'OWNER_GUILD_ID is required'),
     /** Optional single user ID or comma-separated list of Owner Discord user IDs. */
     OWNER_USER_ID: optionalNonEmptyString,
+    /** Optional RSA-2048 private key (PEM or base64 PEM) for encrypting per-user API keys at rest. */
+    API_KEY_RSA_PRIVATE_KEY: optionalNonEmptyString,
     GEMINI_WEBHOOK_SECRET: optionalNonEmptyString,
     GIPHY_API_KEY: optionalNonEmptyString,
     ENABLE_GOOGLE_SEARCH: booleanEnv(false),

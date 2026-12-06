@@ -21,6 +21,8 @@ export interface UserSettings {
   memoryShowFooter: boolean;
   memoryVersion: number;
   customPersonality?: string | null;
+  customGroqApiKey?: string | null;
+  customGeminiApiKey?: string | null;
   fastMode?: boolean;
   updatedAt: Date;
 }
@@ -37,6 +39,8 @@ export type UserSettingsPatch = Partial<
     | 'memoryShowFooter'
     | 'memoryVersion'
     | 'customPersonality'
+    | 'customGroqApiKey'
+    | 'customGeminiApiKey'
     | 'fastMode'
   >
 >;
