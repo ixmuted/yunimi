@@ -1,4 +1,4 @@
-import { Events, type Client, type Interaction } from 'discord.js';
+import { Events, MessageFlags, type Client, type Interaction } from 'discord.js';
 import type { MessageOrchestrator } from '../../../core/pipeline/message-orchestrator.js';
 import { logger } from '../../../shared/logger.js';
 import { buildErrorCard, v2EphemeralFlags } from '../../../shared/ui.helpers.js';
@@ -62,13 +62,22 @@ async function routeInteraction(
     }
   } catch (err) {
     logger.error({ err, interactionId: interaction.id }, 'Unhandled interaction error');
-    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-      await interaction
-        .reply({
-          flags: v2EphemeralFlags(),
-          components: [buildErrorCard('Something went wrong handling that interaction.')],
-        })
-        .catch(() => undefined);
+    if (interaction.isRepliable()) {
+      if (!interaction.replied && !interaction.deferred) {
+        await interaction
+          .reply({
+            flags: v2EphemeralFlags(),
+            components: [buildErrorCard('Something went wrong handling that interaction.')],
+          })
+          .catch(() => undefined);
+      } else if (interaction.deferred && !interaction.replied) {
+        await interaction
+          .editReply({
+            flags: MessageFlags.IsComponentsV2,
+            components: [buildErrorCard('Something went wrong handling that interaction.')],
+          })
+          .catch(() => undefined);
+      }
     }
   }
 }

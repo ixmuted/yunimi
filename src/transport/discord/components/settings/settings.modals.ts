@@ -1,4 +1,5 @@
 import {
+  MessageFlags,
   PermissionFlagsBits,
   type ChannelSelectMenuInteraction,
   type ModalSubmitInteraction,
@@ -108,7 +109,7 @@ export async function handleSettingsModalSubmit(
     }
 
     // Defer before live provider verification so Discord's 3s interaction window is never exceeded
-    await interaction.deferReply({ flags: v2EphemeralFlags() });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const [groqCheck, geminiCheck] = await Promise.all([
       verifyCustomApiKey('groq', groqRaw),
@@ -118,6 +119,7 @@ export async function handleSettingsModalSubmit(
     const validationErrors = [groqCheck.error, geminiCheck.error].filter(Boolean);
     if (validationErrors.length > 0) {
       await interaction.editReply({
+        flags: MessageFlags.IsComponentsV2,
         components: [buildErrorCard(validationErrors.join('\n'))],
       });
       return;
@@ -132,6 +134,7 @@ export async function handleSettingsModalSubmit(
         ? 'Custom API key verified, encrypted (RSA-2048), and saved.'
         : 'Custom API keys cleared — using global keys.';
     await interaction.editReply({
+      flags: MessageFlags.IsComponentsV2,
       components: [
         await renderUserSettingsPage(1, interaction.user.id, interaction.guildId, deps, {
           statusNote,
