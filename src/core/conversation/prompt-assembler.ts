@@ -36,6 +36,34 @@ export interface AssembledPrompt {
  *   into server-side history across `previous_interaction_id`).
  * - Injects ONLY newly retrieved L1/L2 delta facts (<= 450 tokens) on the current user turn.
  */
+export function formatLocationMetadata(
+  message: Pick<NormalizedMessage, 'isDm' | 'guildId' | 'guildName' | 'channelId' | 'channelName'>,
+): string {
+  if (message.isDm || !message.guildId) {
+    return 'Location: DM';
+  }
+  const serverLabel = message.guildName?.trim() || message.guildId;
+  const channelLabel = message.channelName?.trim()
+    ? `#${message.channelName.trim()}`
+    : message.channelId;
+  return `Location: Server (${serverLabel}) | Channel: ${channelLabel}`;
+}
+
+export function dedupeRecentMessages(
+  messages: readonly ConversationMessage[],
+  currentMessageId?: string,
+): ConversationMessage[] {
+  const lastIndexById = new Map<string, number>();
+  messages.forEach((m, idx) => {
+    if (m.messageId) lastIndexById.set(m.messageId, idx);
+  });
+  return messages.filter((m, idx) => {
+    if (!m.messageId) return true;
+    if (currentMessageId && m.messageId === currentMessageId) return false;
+    return lastIndexById.get(m.messageId) === idx;
+  });
+}
+
 export class PromptAssembler {
   assemble(params: AssemblePromptParams): AssembledPrompt {
     const t0 = performance.now();
@@ -161,8 +189,11 @@ export class PromptAssembler {
 
     const turns: LlmTurnMessage[] = [];
 
-    // Latest 10 conversation messages (sliding window)
-    const windowed = params.recentMessages.slice(-LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
+    // Latest 10 conversation messages (sliding window, deduplicated against current turn)
+    const windowed = dedupeRecentMessages(
+      params.recentMessages,
+      params.currentMessage.messageId,
+    ).slice(-LIMITS.CONTEXT.MAX_RECENT_MESSAGES);
     for (const msg of windowed) {
       const prefix =
         msg.role === 'user' && msg.authorName ? `[${msg.authorName}]: ` : '';
@@ -203,7 +234,7 @@ export class PromptAssembler {
         displayName: params.currentMessage.authorName,
         nickname: params.currentMessage.authorNickname,
         globalName: params.currentMessage.authorGlobalName,
-      })} | TZ: ${params.userTimezone}]`,
+      })} | TZ: ${params.userTimezone} | ${formatLocationMetadata(params.currentMessage)}]`,
     );
 
     if (params.currentMessage.replyContext) {

@@ -15,7 +15,7 @@ import { MongoConnection } from './adapters/mongo/mongo.connection.js';
 import { createMemorySystem } from './bootstrap/memory.factory.js';
 import { createRepositories } from './bootstrap/repositories.factory.js';
 import { createToolSystem } from './bootstrap/tools.factory.js';
-import { loadEnv, parseGroqApiKeys, parseOwnerGuildIds } from './config/env.schema.js';
+import { loadEnv, parseGroqApiKeys, parseOwnerGuildIds, parseOwnerUserIds } from './config/env.schema.js';
 import {
   DEFAULT_CHAT_FALLBACK_CHAIN,
   DEFAULT_GROQ_FAST_CHAIN,
@@ -128,6 +128,7 @@ async function bootstrap(): Promise<void> {
   const startedAt = Date.now();
   const env = loadEnv();
   const ownerGuildIds = parseOwnerGuildIds(env.OWNER_GUILD_ID);
+  const ownerUserIds = parseOwnerUserIds(env.OWNER_USER_ID);
   const { ownerSystemPrompt, normalSystemPrompt, fastSystemPrompt } = await loadSystemPrompts();
 
   // 1. Boot Singletons (Mongo + 3-Tier Multi-Key Gemini Pool + Discord Client)
@@ -206,6 +207,7 @@ async function bootstrap(): Promise<void> {
     fastLlm: fastLlmAdapter,
     primaryChatModel: activePrimaryChatModel,
     ownerGuildId: ownerGuildIds,
+    ownerUserId: ownerUserIds,
     enableGoogleSearch: env.ENABLE_GOOGLE_SEARCH,
     enableFileSearch: env.ENABLE_FILE_SEARCH,
     enableMemory: env.ENABLE_MEMORY,
@@ -232,10 +234,10 @@ async function bootstrap(): Promise<void> {
   });
 
   const userQueue = new UserQueueService((batch) => orchestrator.handleBatch(batch));
-  const normalizer = new DiscordMessageNormalizer(new GuildCapabilityGate(ownerGuildIds));
+  const normalizer = new DiscordMessageNormalizer(new GuildCapabilityGate(ownerGuildIds), ownerUserIds);
 
   registerReadyEvent(discordClient, env.DISCORD_TOKEN);
-  registerGuildCreateEvent(discordClient);
+  registerGuildCreateEvent(discordClient, ownerGuildIds);
   registerMessageCreateEvent(discordClient, {
     normalizer,
     settingsService,
@@ -245,6 +247,7 @@ async function bootstrap(): Promise<void> {
   });
   registerInteractionCreateEvent(discordClient, {
     ownerGuildId: ownerGuildIds,
+    ownerUserId: ownerUserIds,
     orchestrator,
     presenter,
     settingsUiDeps: {
@@ -254,6 +257,7 @@ async function bootstrap(): Promise<void> {
       memoryService: mem.memoryService,
       guildMemoryService: mem.guildMemoryService,
       ownerGuildIds,
+      ownerUserIds,
     },
   });
 

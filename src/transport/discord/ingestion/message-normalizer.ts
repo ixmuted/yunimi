@@ -4,6 +4,7 @@ import {
   type Message,
   type PermissionsBitField,
 } from 'discord.js';
+import { parseOwnerUserIds } from '../../../config/env.schema.js';
 import { LIMITS } from '../../../config/limits.config.js';
 import {
   TRACKED_DISCORD_PERMS,
@@ -93,7 +94,14 @@ function extractLiveMemberRoles(member: GuildMember): LiveMemberRoles {
 }
 
 export class DiscordMessageNormalizer {
-  constructor(private readonly capabilityGate: GuildCapabilityGate) {}
+  private readonly ownerUserIds: ReadonlySet<string>;
+
+  constructor(
+    private readonly capabilityGate: GuildCapabilityGate,
+    ownerUserId?: string | ReadonlySet<string>,
+  ) {
+    this.ownerUserIds = parseOwnerUserIds(ownerUserId);
+  }
 
   async normalize(
     message: Message,
@@ -102,6 +110,11 @@ export class DiscordMessageNormalizer {
     prefetchedReference?: Message | null,
   ): Promise<{ normalized: NormalizedMessage; isTextOnlyMediaBlocked: boolean }> {
     const capability = this.capabilityGate.evaluate(message.guildId);
+    const guildName = message.guild?.name ?? undefined;
+    const channelName =
+      message.guildId && 'name' in message.channel && typeof message.channel.name === 'string'
+        ? message.channel.name
+        : undefined;
     const mentions = resolveMentions(message.content, message, botUserId);
 
     const [replyChain, forwards] = await Promise.all([
@@ -139,9 +152,12 @@ export class DiscordMessageNormalizer {
         normalized: {
           messageId: message.id,
           channelId: message.channelId,
+          channelName,
           guildId: message.guildId,
+          guildName,
           isDm: !message.guildId,
           isOwnerGuild: false,
+          isOwnerUser: this.ownerUserIds.has(message.author.id),
           authorId: message.author.id,
           authorName,
           authorUsername: message.author.username,
@@ -216,9 +232,12 @@ export class DiscordMessageNormalizer {
     const normalized: NormalizedMessage = {
       messageId: message.id,
       channelId: message.channelId,
+      channelName,
       guildId: message.guildId,
+      guildName,
       isDm: !message.guildId,
       isOwnerGuild: capability.isOwnerGuild,
+      isOwnerUser: this.ownerUserIds.has(message.author.id),
       authorId: message.author.id,
       authorName,
       authorUsername: message.author.username,

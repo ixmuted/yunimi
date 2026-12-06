@@ -47,11 +47,16 @@ export async function handleSettingsButton(
   const guildId = interaction.guildId;
   const channelId = interaction.channelId;
   const canManage = Boolean(guildId && assertManageGuild(interaction));
+  const isOwnerServer = Boolean(guildId && deps.ownerGuildIds?.has(guildId));
+  const isOwnerUser = Boolean(deps.ownerUserIds?.has(userId));
+  const hasUserFeatureAccess = isOwnerServer || isOwnerUser;
 
   panelAutoDeleter.touch(`${userId}:${channelId}`, () => interaction.deleteReply());
 
   if (id === SETTINGS_CUSTOM_IDS.NAV_MAIN) {
-    await interaction.update({ components: [renderMainSettingsHub(canManage)] });
+    await interaction.update({
+      components: [renderMainSettingsHub(canManage, isOwnerServer, isOwnerUser)],
+    });
     return;
   }
 
@@ -133,6 +138,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.USER_FAST_TOGGLE) {
+    if (!hasUserFeatureAccess) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(1, userId, guildId, deps, {
+            statusNote: 'Fast Mode is always enabled here.',
+          }),
+        ],
+      });
+      return;
+    }
     const current = await deps.settingsService.getUserSettings(userId);
     const nextVal = !(current.fastMode ?? true);
     await deps.settingsService.updateUserSettings(userId, { fastMode: nextVal });
@@ -149,6 +164,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.USER_MEM_TOGGLE) {
+    if (!hasUserFeatureAccess) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(2, userId, guildId, deps, {
+            statusNote: 'Memory is not available here.',
+          }),
+        ],
+      });
+      return;
+    }
     const current = await deps.settingsService.getUserSettings(userId);
     const nextVal = !current.memoryEnabled;
     await deps.settingsService.updateUserSettings(userId, {
@@ -160,6 +185,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.USER_CROSS_TOGGLE) {
+    if (!hasUserFeatureAccess) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(2, userId, guildId, deps, {
+            statusNote: 'Memory is not available here.',
+          }),
+        ],
+      });
+      return;
+    }
     const current = await deps.settingsService.getUserSettings(userId);
     await deps.settingsService.updateUserSettings(userId, {
       crossContextEnabled: !current.crossContextEnabled,
@@ -169,6 +204,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.USER_MEM_VIEW) {
+    if (!hasUserFeatureAccess) {
+      await interaction.update({
+        components: [
+          await renderUserSettingsPage(2, userId, guildId, deps, {
+            statusNote: 'Memory is not available here.',
+          }),
+        ],
+      });
+      return;
+    }
     if (!deps.memoryService) {
       await interaction.update({
         components: [
@@ -266,12 +311,16 @@ export async function handleSettingsButton(
     await Promise.all([
       deps.conversationRepo.clear(`dm:${userId}`),
       deps.conversationRepo.clear(`user:${userId}`),
-      deps.memoryService ? deps.memoryService.deleteAllUserMemory(userId) : Promise.resolve(),
+      hasUserFeatureAccess && deps.memoryService
+        ? deps.memoryService.deleteAllUserMemory(userId)
+        : Promise.resolve(),
     ]);
     await interaction.update({
       components: [
         await renderUserSettingsPage(2, userId, guildId, deps, {
-          statusNote: 'Cleared your chat context and saved personal memory.',
+          statusNote: hasUserFeatureAccess
+            ? 'Cleared your chat context and saved personal memory.'
+            : 'Cleared your chat context.',
         }),
       ],
     });
@@ -314,6 +363,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.SERVER_FAST_TOGGLE) {
+    if (!isOwnerServer) {
+      await interaction.update({
+        components: [
+          await renderServerSettingsPage(1, guildId, channelId, userId, deps, {
+            statusNote: 'Fast Mode is always enabled here.',
+          }),
+        ],
+      });
+      return;
+    }
     const current = await deps.settingsService.getGuildSettings(guildId);
     const nextVal = !(current.fastMode ?? true);
     await deps.settingsService.updateGuildSettings(guildId, { fastMode: nextVal });
@@ -403,6 +462,16 @@ export async function handleSettingsButton(
 
   // Unified Server Memory toggle: controls both shared server memory AND server-wide shared history
   if (id === SETTINGS_CUSTOM_IDS.SERVER_MEM_TOGGLE) {
+    if (!isOwnerServer) {
+      await interaction.update({
+        components: [
+          await renderServerSettingsPage(2, guildId, channelId, userId, deps, {
+            statusNote: 'Server memory is not available here.',
+          }),
+        ],
+      });
+      return;
+    }
     const current = await deps.settingsService.getGuildSettings(guildId);
     const nextVal = !current.serverMemoryEnabled;
     await deps.settingsService.updateGuildSettings(guildId, {
@@ -422,6 +491,16 @@ export async function handleSettingsButton(
   }
 
   if (id === SETTINGS_CUSTOM_IDS.SERVER_MEM_VIEW) {
+    if (!isOwnerServer) {
+      await interaction.update({
+        components: [
+          await renderServerSettingsPage(2, guildId, channelId, userId, deps, {
+            statusNote: 'Server memory is not available here.',
+          }),
+        ],
+      });
+      return;
+    }
     if (!deps.guildMemoryService) {
       await interaction.update({
         components: [
@@ -521,12 +600,16 @@ export async function handleSettingsButton(
     await Promise.all([
       deps.conversationRepo.clear(`guild:${guildId}:shared`),
       deps.conversationRepo.clear(`guild:${guildId}:channel:${channelId}`),
-      deps.guildMemoryService ? deps.guildMemoryService.clearGuildMemory(guildId) : Promise.resolve(),
+      isOwnerServer && deps.guildMemoryService
+        ? deps.guildMemoryService.clearGuildMemory(guildId)
+        : Promise.resolve(),
     ]);
     await interaction.update({
       components: [
         await renderServerSettingsPage(2, guildId, channelId, userId, deps, {
-          statusNote: 'Cleared server/channel history and shared server memory.',
+          statusNote: isOwnerServer
+            ? 'Cleared server/channel history and shared server memory.'
+            : 'Cleared channel history.',
         }),
       ],
     });

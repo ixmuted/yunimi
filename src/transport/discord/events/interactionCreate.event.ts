@@ -14,6 +14,7 @@ import {
 
 export interface InteractionCreateDeps {
   ownerGuildId: string | ReadonlySet<string>;
+  ownerUserId?: string | ReadonlySet<string>;
   orchestrator: MessageOrchestrator;
   settingsUiDeps: SettingsUiDeps;
   presenter?: DiscordStreamPresenter;
@@ -36,7 +37,7 @@ async function routeInteraction(
     if (interaction.isChatInputCommand()) {
       switch (interaction.commandName) {
         case 'ask':
-          await handleAskCommand(interaction, deps.orchestrator, deps.ownerGuildId, deps.presenter);
+          await handleAskCommand(interaction, deps.orchestrator, deps.ownerGuildId, deps.presenter, deps.ownerUserId);
           return;
         case 'settings':
           await handleSettingsCommand(interaction, deps.settingsUiDeps);

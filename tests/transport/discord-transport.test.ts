@@ -1,11 +1,15 @@
 import type { Client, Message } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
-import { parseOwnerGuildIds } from '../../src/config/env.schema.js';
+import { parseOwnerGuildIds, parseOwnerUserIds } from '../../src/config/env.schema.js';
 import {
   clearSettingsUiTimers,
   renderMainSettingsHub,
+  renderServerSettingsPage,
+  renderUserSettingsPage,
   sweepSettingsUiCaches,
 } from '../../src/transport/discord/components/settings-v2.ui.js';
+import { DailyQuotaService } from '../../src/core/quota/daily-quota.service.js';
+import { EffectiveSettingsService } from '../../src/core/settings/effective-settings.service.js';
 import { GuildCapabilityGate } from '../../src/transport/discord/ingestion/guild-capability.gate.js';
 import { DiscordStreamPresenter } from '../../src/transport/discord/presenters/stream-presenter.js';
 
@@ -96,5 +100,77 @@ describe('Discord transport: GuildCapabilityGate, StreamPresenter & Settings UI'
     expect(JSON.stringify(withServer)).toContain('Server Settings');
     expect(sweepSettingsUiCaches()).toBeGreaterThanOrEqual(0);
     clearSettingsUiTimers();
+  });
+
+  it('hides memory and locks Fast Mode in /settings for non-owner servers and DMs, while keeping them for owner server', async () => {
+    const deps = {
+      settingsService: new EffectiveSettingsService(
+        { getById: async () => null, upsert: vi.fn() },
+        { getById: async () => null, upsert: vi.fn() },
+      ),
+      quotaService: new DailyQuotaService(
+        { getDailyUsage: async () => null, getMonthlySpendUsd: async () => 0, bulkIncrementUsage: async () => undefined },
+        { enqueue: () => undefined, flush: async () => undefined, start: () => undefined, stop: async () => undefined },
+      ),
+      conversationRepo: {
+        getRecent: async () => [],
+        append: async () => undefined,
+        clear: async () => undefined,
+        clearByPrefix: async () => 0,
+      },
+      ownerGuildIds: new Set(['owner-guild']),
+    };
+
+    const nonOwnerUserP1 = JSON.stringify((await renderUserSettingsPage(1, 'u1', 'other-guild', deps)).toJSON());
+    const nonOwnerUserP2 = JSON.stringify((await renderUserSettingsPage(2, 'u1', 'other-guild', deps)).toJSON());
+    const nonOwnerServerP1 = JSON.stringify((await renderServerSettingsPage(1, 'other-guild', 'ch1', 'u1', deps)).toJSON());
+    const nonOwnerServerP2 = JSON.stringify((await renderServerSettingsPage(2, 'other-guild', 'ch1', 'u1', deps)).toJSON());
+
+    expect(nonOwnerUserP1).toContain('Always enabled (fast mode only)');
+    expect(nonOwnerUserP2).not.toContain('View Memory');
+    expect(nonOwnerUserP2).not.toContain('Saved facts');
+    expect(nonOwnerServerP1).toContain('Always enabled (fast mode only)');
+    expect(nonOwnerServerP2).not.toContain('Server Memory');
+    expect(nonOwnerServerP2).not.toContain('View Memory');
+
+    const ownerUserP2 = JSON.stringify((await renderUserSettingsPage(2, 'u1', 'owner-guild', deps)).toJSON());
+    const ownerServerP2 = JSON.stringify((await renderServerSettingsPage(2, 'owner-guild', 'ch1', 'u1', deps)).toJSON());
+    expect(ownerUserP2).toContain('View Memory');
+    expect(ownerServerP2).toContain('Server Memory');
+  });
+
+  it('allows comma-separated OWNER_USER_IDs to access user memory and Fast Mode toggle in DMs and non-owner servers', async () => {
+    const ownerUsers = parseOwnerUserIds('owner-u1, owner-u2');
+    expect(ownerUsers.size).toBe(2);
+    expect(ownerUsers.has('owner-u2')).toBe(true);
+
+    const deps = {
+      settingsService: new EffectiveSettingsService(
+        { getById: async () => null, upsert: vi.fn() },
+        { getById: async () => null, upsert: vi.fn() },
+      ),
+      quotaService: new DailyQuotaService(
+        { getDailyUsage: async () => null, getMonthlySpendUsd: async () => 0, bulkIncrementUsage: async () => undefined },
+        { enqueue: () => undefined, flush: async () => undefined, start: () => undefined, stop: async () => undefined },
+      ),
+      conversationRepo: {
+        getRecent: async () => [],
+        append: async () => undefined,
+        clear: async () => undefined,
+        clearByPrefix: async () => 0,
+      },
+      ownerGuildIds: new Set(['owner-guild']),
+      ownerUserIds: ownerUsers,
+    };
+
+    const ownerDmUserP1 = JSON.stringify((await renderUserSettingsPage(1, 'owner-u1', null, deps)).toJSON());
+    const ownerDmUserP2 = JSON.stringify((await renderUserSettingsPage(2, 'owner-u1', null, deps)).toJSON());
+    const regularDmUserP1 = JSON.stringify((await renderUserSettingsPage(1, 'regular-u', null, deps)).toJSON());
+    const regularDmUserP2 = JSON.stringify((await renderUserSettingsPage(2, 'regular-u', null, deps)).toJSON());
+
+    expect(ownerDmUserP1).not.toContain('Always enabled (fast mode only)');
+    expect(ownerDmUserP2).toContain('View Memory');
+    expect(regularDmUserP1).toContain('Always enabled (fast mode only)');
+    expect(regularDmUserP2).not.toContain('View Memory');
   });
 });

@@ -75,6 +75,7 @@ export interface SettingsUiDeps {
   memoryService?: MemoryService;
   guildMemoryService?: GuildMemoryService;
   ownerGuildIds?: ReadonlySet<string>;
+  ownerUserIds?: ReadonlySet<string>;
 }
 
 export const TOTAL_PAGES = 2;

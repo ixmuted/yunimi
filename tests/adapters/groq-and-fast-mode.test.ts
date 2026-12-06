@@ -542,4 +542,182 @@ describe('GroqAdapter, Owner Safety Overrides & Fast Mode', () => {
     expect(triageSpy).toHaveBeenCalledOnce();
     expect(finalized).toEqual(['full gemma pipeline reply']);
   });
+
+  it('forces Fast Mode with NO Gemma fallback for non-owner servers and DMs, and includes DM/server/channel metadata', async () => {
+    const seenInputs: string[] = [];
+    const triageSpy = vi.fn();
+    const gemmaSpy = vi.fn();
+    const failedNotices: string[] = [];
+    const finalized: string[] = [];
+
+    const fastLlmOk: ILlmPort = {
+      createInteraction: vi.fn(),
+      deleteInteraction: vi.fn(),
+      async *streamInteraction(params): AsyncIterable<LlmStreamEvent> {
+        const lastTurn = params.input[params.input.length - 1];
+        const textPart = lastTurn?.parts.find((pt) => pt.type === 'text');
+        if (textPart && textPart.type === 'text') seenInputs.push(textPart.text);
+        yield { type: 'text_delta', text: 'ok' };
+        yield {
+          type: 'completed',
+          result: {
+            interactionId: 'groq-loc',
+            modelUsed: MODELS.GROQ_GPT_OSS_20B,
+            text: 'ok',
+            toolCalls: [],
+            citations: [],
+            usage: { inputTokens: 10, cachedTokens: 0, thoughtTokens: 0, outputTokens: 2 },
+          },
+        };
+      },
+    };
+
+    const makeOrch = (fastLlm: ILlmPort) =>
+      new MessageOrchestrator({
+        systemPrompt: 'full',
+        fastSystemPrompt: 'fast',
+        fastLlm,
+        ownerGuildId: 'owner-guild',
+        enableGoogleSearch: false,
+        enableFileSearch: false,
+        idempotencyRepo: {
+          tryAcquire: async () => true,
+          sweepCache: () => 0,
+          clearCache: () => undefined,
+          getCacheSize: () => 0,
+        },
+        conversationRepo: {
+          getRecent: async () => [
+            { role: 'user', content: 'old', messageId: 'm-old', authorName: 'Bob', timestamp: new Date() },
+            { role: 'user', content: 'old-dup', messageId: 'm-old', authorName: 'Bob', timestamp: new Date() },
+            { role: 'user', content: 'current-echo', messageId: 'msg-cur', authorName: 'Alice', timestamp: new Date() },
+          ],
+          append: async () => undefined,
+          clear: async () => undefined,
+          clearByPrefix: async () => 0,
+        },
+        settingsService: new EffectiveSettingsService(
+          // Even with fastMode: false in DB, non-owner & DM are locked to Fast Mode
+          {
+            getById: async (id) => ({
+              userId: id,
+              schemaVersion: 2,
+              timezone: 'UTC',
+              responseFormat: 'text',
+              continuousReply: false,
+              memoryEnabled: true,
+              memoryIncludeSensitive: false,
+              memoryShowFooter: true,
+              memoryVersion: 0,
+              fastMode: false,
+              updatedAt: new Date(),
+            }),
+            upsert: vi.fn(),
+          },
+          { getById: async () => null, upsert: vi.fn() },
+        ),
+        quotaService: new DailyQuotaService(
+          { getDailyUsage: async () => null, getMonthlySpendUsd: async () => 0, bulkIncrementUsage: async () => undefined },
+          { enqueue: () => undefined, flush: async () => undefined, start: () => undefined, stop: async () => undefined },
+        ),
+        rateLimiter: new RateLimiterService(),
+        budgetGuard: new BudgetGuardService(
+          { enqueue: () => undefined, flush: async () => undefined, start: () => undefined, stop: async () => undefined },
+          { getDailyUsage: async () => null, getMonthlySpendUsd: async () => 0, bulkIncrementUsage: async () => undefined },
+          10,
+        ),
+        mediaRouter: new MediaRouterService('owner-guild', makeMockFiles()),
+        triageService: new TriageService({ triage: triageSpy }),
+        promptAssembler: new PromptAssembler(),
+        toolLoop: new ToolLoopOrchestrator(
+          { createInteraction: vi.fn(), deleteInteraction: vi.fn(), streamInteraction: gemmaSpy } as unknown as ILlmPort,
+          new ToolRegistry(),
+        ),
+        transport: {
+          startStreamReply: async () => ({
+            update: vi.fn().mockResolvedValue(undefined),
+            finalize: async (c) => void finalized.push(c),
+            fail: async (m) => void failedNotices.push(m),
+            stopTyping: vi.fn(),
+          }),
+          sendNotice: vi.fn().mockResolvedValue(undefined),
+        },
+      });
+
+    // 1. DM + Server location metadata
+    const okOrch = makeOrch(fastLlmOk);
+    await okOrch.handleMessage(
+      makeNormalizedMessage({
+        messageId: 'msg-cur',
+        guildId: null,
+        isDm: true,
+        isOwnerGuild: false,
+        cleanContent: 'where am i',
+      }),
+    );
+    await okOrch.handleMessage(
+      makeNormalizedMessage({
+        messageId: 'msg-srv',
+        guildId: 'other-guild',
+        guildName: 'Cool Server',
+        channelId: 'ch-9',
+        channelName: 'general',
+        isDm: false,
+        isOwnerGuild: false,
+        cleanContent: 'where am i now',
+      }),
+    );
+
+    expect(seenInputs[0]).toContain('Location: DM');
+    expect(seenInputs[1]).toContain('Location: Server (Cool Server) | Channel: #general');
+    expect(triageSpy).not.toHaveBeenCalled();
+    expect(gemmaSpy).not.toHaveBeenCalled();
+    expect(finalized).toEqual(['ok', 'ok']);
+
+    // 2. Groq failure in non-owner server MUST NOT fall back to Gemma
+    const failOrch = makeOrch(new GroqAdapter({ apiKeys: [] }));
+    await failOrch.handleMessage(
+      makeNormalizedMessage({
+        messageId: 'msg-fail',
+        guildId: 'other-guild',
+        isDm: false,
+        isOwnerGuild: false,
+        cleanContent: 'hello',
+      }),
+    );
+    expect(triageSpy).not.toHaveBeenCalled();
+    expect(gemmaSpy).not.toHaveBeenCalled();
+    expect(failedNotices).toHaveLength(1);
+  });
+
+  it('deduplicates repeated messageIds and includes location metadata in PromptAssembler', () => {
+    const assembler = new PromptAssembler();
+    const assembled = assembler.assemble({
+      baseSystemPrompt: 'sys',
+      recentMessages: [
+        { role: 'user', content: 'first', messageId: 'm1', authorName: 'A', timestamp: new Date() },
+        { role: 'user', content: 'first-dup', messageId: 'm1', authorName: 'A', timestamp: new Date() },
+        { role: 'model', content: 'reply-1', timestamp: new Date() },
+        { role: 'user', content: 'cur-dup', messageId: 'm-cur', authorName: 'A', timestamp: new Date() },
+      ],
+      currentMessage: makeNormalizedMessage({
+        messageId: 'm-cur',
+        guildId: 'g-2',
+        guildName: 'Lab',
+        channelName: 'bot-spam',
+        isDm: false,
+        isOwnerGuild: true,
+        cleanContent: 'latest',
+      }),
+      mediaParts: [],
+      userTimezone: 'UTC',
+    });
+
+    // 2 deduped history turns + 1 current turn = 3 turns
+    expect(assembled.turns).toHaveLength(3);
+    const curText = assembled.turns[2]?.parts[0];
+    expect(curText?.type === 'text' ? curText.text : '').toContain(
+      'Location: Server (Lab) | Channel: #bot-spam',
+    );
+  });
 });

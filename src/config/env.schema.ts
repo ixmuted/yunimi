@@ -48,6 +48,8 @@ export const envSchema = z
     MONGO_DB_NAME: z.string().trim().min(1).default('yunimi'),
     /** Single guild ID or comma-separated list of Owner Server guild IDs. */
     OWNER_GUILD_ID: z.string().trim().min(1, 'OWNER_GUILD_ID is required'),
+    /** Optional single user ID or comma-separated list of Owner Discord user IDs. */
+    OWNER_USER_ID: optionalNonEmptyString,
     GEMINI_WEBHOOK_SECRET: optionalNonEmptyString,
     GIPHY_API_KEY: optionalNonEmptyString,
     ENABLE_GOOGLE_SEARCH: booleanEnv(false),
@@ -109,6 +111,14 @@ export function parseOwnerGuildIds(raw: string | ReadonlySet<string>): ReadonlyS
     if (trimmed) set.add(trimmed);
   }
   return set;
+}
+
+/** Parses zero or more comma/whitespace-separated Owner Discord user IDs into a ReadonlySet. */
+export function parseOwnerUserIds(
+  raw?: string | ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (!raw) return new Set();
+  return parseOwnerGuildIds(raw);
 }
 
 /** Parses and deduplicates Gemini API keys from GEMINI_API_KEYS + GEMINI_API_KEY. */

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseOwnerUserIds } from '../../config/env.schema.js';
 import { LIMITS } from '../../config/limits.config.js';
 import {
   FAST_MODE_MAX_OUTPUT_TOKENS,
@@ -21,7 +22,11 @@ import {
   type LastBotMessageRecord,
 } from '../agent/tools/tool.types.js';
 import type { MediaRouterService } from '../conversation/media-router.service.js';
-import type { PromptAssembler } from '../conversation/prompt-assembler.js';
+import {
+  dedupeRecentMessages,
+  formatLocationMetadata,
+  type PromptAssembler,
+} from '../conversation/prompt-assembler.js';
 import { createMemoryDeadline } from '../memory/deadline.js';
 import type { EpisodicService } from '../memory/episodic.service.js';
 import type { GuildMemoryService } from '../memory/guild-memory.service.js';
@@ -57,6 +62,7 @@ export interface MessageOrchestratorDeps {
   fastLlm?: ILlmPort;
   primaryChatModel?: ModelId;
   ownerGuildId: string | ReadonlySet<string>;
+  ownerUserId?: string | ReadonlySet<string>;
   enableGoogleSearch: boolean;
   enableFileSearch: boolean;
   enableMemory?: boolean;
@@ -161,17 +167,37 @@ export class MessageOrchestrator {
       throw err;
     }
 
-    if (effective.fastMode && this.deps.fastLlm) {
-      const handledByFastMode = await this.handleFastModeTurn(
-        message,
-        effective,
-        this.deps.fastLlm,
-      );
-      if (handledByFastMode) return;
-      logger.warn(
-        { messageId: message.messageId, guildId: message.guildId },
-        'All Groq fast models failed; falling back to full Gemma chat pipeline (with memory & tools if enabled)',
-      );
+    const ownerUserIds = parseOwnerUserIds(this.deps.ownerUserId);
+    const hasOwnerPrivileges = Boolean(
+      message.isOwnerGuild || message.isOwnerUser || ownerUserIds.has(message.authorId),
+    );
+
+    // Everyone except owner server / owner user IDs is locked to Fast Mode (no Gemma fallback or switching)
+    const shouldUseFastMode = hasOwnerPrivileges ? effective.fastMode : true;
+    if (shouldUseFastMode) {
+      if (!this.deps.fastLlm) {
+        if (!hasOwnerPrivileges) {
+          await this.deps.transport.sendNotice(
+            message.channelId,
+            message.messageId,
+            'Something went wrong on my end — try again in a moment.',
+            true,
+          );
+          return;
+        }
+      } else {
+        const handledByFastMode = await this.handleFastModeTurn(
+          message,
+          effective,
+          this.deps.fastLlm,
+          hasOwnerPrivileges,
+        );
+        if (handledByFastMode || !hasOwnerPrivileges) return;
+        logger.warn(
+          { messageId: message.messageId, guildId: message.guildId },
+          'All Groq fast models failed; falling back to full Gemma chat pipeline (with memory & tools if enabled)',
+        );
+      }
     }
 
     // Run Decision 1 triage BEFORE consuming daily quota or starting typing indicators
@@ -190,9 +216,12 @@ export class MessageOrchestrator {
       : undefined;
 
     const memoryEnabledGlobal = this.deps.enableMemory !== false;
-    const userMemoryOn = memoryEnabledGlobal && effective.memoryEnabled;
+    const userMemoryOn = memoryEnabledGlobal && hasOwnerPrivileges && effective.memoryEnabled;
     const serverMemoryOn =
-      memoryEnabledGlobal && Boolean(message.guildId) && effective.serverMemoryEnabled;
+      memoryEnabledGlobal &&
+      message.isOwnerGuild &&
+      Boolean(message.guildId) &&
+      effective.serverMemoryEnabled;
     const convKey = buildConversationKey(
       message.guildId,
       message.channelId,
@@ -517,6 +546,7 @@ export class MessageOrchestrator {
     message: NormalizedMessage,
     effective: Awaited<ReturnType<EffectiveSettingsService['resolveEffectiveSettings']>>,
     fastLlm: ILlmPort,
+    allowGemmaFallback = false,
   ): Promise<boolean> {
     const convKey = buildConversationKey(
       message.guildId,
@@ -533,9 +563,10 @@ export class MessageOrchestrator {
 
     let emittedAnyText = false;
     try {
-      const recentMessages = await this.deps.conversationRepo
+      const rawRecentMessages = await this.deps.conversationRepo
         .getRecent(convKey, LIMITS.CONTEXT.FAST_MODE_RECENT_MESSAGES)
         .catch(() => [] as ConversationMessage[]);
+      const recentMessages = dedupeRecentMessages(rawRecentMessages, message.messageId);
 
       const basePrompt = this.deps.fastSystemPrompt ?? this.deps.systemPrompt;
       const systemInstruction = effective.customPersonality
@@ -560,7 +591,7 @@ export class MessageOrchestrator {
           displayName: message.authorName,
           nickname: message.authorNickname,
           globalName: message.authorGlobalName,
-        })}]`,
+        })} | ${formatLocationMetadata(message)}]`,
       );
       if (message.replyContext?.content) {
         const r = message.replyContext;
@@ -694,9 +725,8 @@ export class MessageOrchestrator {
       }
       return true;
     } catch (err) {
-      // If all Groq fast models failed before emitting any text, fall through cleanly
-      // to the full Gemma chat pipeline (with memory & tools if enabled).
-      if (!emittedAnyText && !isSafetyError(err)) {
+      // Only owner servers / owner user IDs may fall through to the full Gemma chat pipeline.
+      if (allowGemmaFallback && !emittedAnyText && !isSafetyError(err)) {
         return false;
       }
       if (isSafetyError(err)) {

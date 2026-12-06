@@ -35,18 +35,22 @@ function findWelcomeChannel(guild: Guild): TextChannel | null {
  * Out of the box, Yunimi responds immediately to @mentions, replies, and /ask in any channel
  * until an admin restricts channels or enables continuous-reply via /settings.
  */
-export function registerGuildCreateEvent(client: Client): void {
+export function registerGuildCreateEvent(
+  client: Client,
+  ownerGuildIds?: ReadonlySet<string>,
+): void {
   client.on(Events.GuildCreate, (guild: Guild) => {
     void (async () => {
       try {
         logger.info({ guildId: guild.id, guildName: guild.name }, 'Joined new guild');
         const channel = findWelcomeChannel(guild);
         if (!channel) return;
+        const isOwner = Boolean(ownerGuildIds?.has(guild.id));
 
         await channel.send({
           content:
             `Thanks for adding me to **${guild.name}**! ` +
-            `Ping me or use \`/ask\` to start chatting, and use \`/settings\` to configure channels, format, or memory.`,
+            `Ping me or use \`/ask\` to start chatting, and use \`/settings\` to configure channels, format, or ${isOwner ? 'memory' : 'persona'}.`,
           allowedMentions: { parse: [] },
         });
       } catch (err) {

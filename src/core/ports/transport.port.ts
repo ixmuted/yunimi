@@ -50,9 +50,12 @@ export interface NormalizedForwardContext {
 export interface NormalizedMessage {
   messageId: string;
   channelId: string;
+  channelName?: string;
   guildId: string | null;
+  guildName?: string;
   isDm: boolean;
   isOwnerGuild: boolean;
+  isOwnerUser?: boolean;
   authorId: string;
   authorName: string;
   authorUsername: string;
