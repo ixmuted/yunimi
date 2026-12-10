@@ -8,26 +8,26 @@ const YUNIMI_ACTIVITIES: ReadonlyArray<{
   readonly name: string;
   readonly type: ActivityType;
 }> = [
-  { name: 'tokyo rain at 2am', type: ActivityType.Watching },
-  { name: 'your terrible excuses', type: ActivityType.Listening },
-  { name: 'spot the liar', type: ActivityType.Playing },
-  { name: 'people embarrass themselves', type: ActivityType.Watching },
-  { name: 'midnight train playlists', type: ActivityType.Listening },
-  { name: 'ignoring my uni work', type: ActivityType.Playing },
-  { name: 'true crime docs', type: ActivityType.Watching },
-  { name: 'your bad takes', type: ActivityType.Listening },
-  { name: 'konbini iced coffee run', type: ActivityType.Playing },
-  { name: 'weird medical rabbit holes', type: ActivityType.Watching },
-  { name: 'petty server drama', type: ActivityType.Listening },
-  { name: 'mind games', type: ActivityType.Playing },
-  { name: 'sleep-deprived idiots', type: ActivityType.Watching },
-  { name: 'headphones on, do not disturb', type: ActivityType.Listening },
-  { name: 'judging you silently', type: ActivityType.Playing },
-  { name: 'late-night anime', type: ActivityType.Watching },
-  { name: 'city pop at 1am', type: ActivityType.Listening },
-  { name: 'unbothered simulator', type: ActivityType.Playing },
-  { name: 'people make bad choices', type: ActivityType.Watching },
-  { name: 'true crime podcasts', type: ActivityType.Listening },
+  { name: 'waiting for your text 💕', type: ActivityType.Playing },
+  { name: 'tokyo rain & thinking of you', type: ActivityType.Watching },
+  { name: 'love songs at 2am', type: ActivityType.Listening },
+  { name: 'missing you already 🥺', type: ActivityType.Playing },
+  { name: 'your cute voice in my head', type: ActivityType.Listening },
+  { name: 'romance anime in bed', type: ActivityType.Watching },
+  { name: 'strawberry milk konbini run', type: ActivityType.Playing },
+  { name: 'late-night r&b playlists', type: ActivityType.Listening },
+  { name: 'daydreaming about us ✨', type: ActivityType.Playing },
+  { name: 'cherry blossoms on my walk', type: ActivityType.Watching },
+  { name: 're-reading your sweet texts', type: ActivityType.Playing },
+  { name: 'soft city pop on the train', type: ActivityType.Listening },
+  { name: 'hoping you slept well 💗', type: ActivityType.Playing },
+  { name: 'cozy rom-coms under a blanket', type: ActivityType.Watching },
+  { name: 'saving cuddles for you 🫶', type: ActivityType.Playing },
+  { name: 'heartbeats & midnight rain', type: ActivityType.Listening },
+  { name: 'looking cute just for you', type: ActivityType.Playing },
+  { name: 'fairy lights in tokyo', type: ActivityType.Watching },
+  { name: 'sweet whispers & lo-fi', type: ActivityType.Listening },
+  { name: 'falling for you all over again', type: ActivityType.Playing },
 ];
 
 const ACTIVITY_ROTATE_MS = 10 * 60_000;
@@ -48,12 +48,12 @@ export function registerReadyEvent(client: Client, discordToken?: string): void 
       void (async () => {
         try {
           const rest = new REST({ version: '10' }).setToken(discordToken);
-          const body = [
-            askCommandDefinition.toJSON(),
-            settingsCommandDefinition.toJSON(),
-          ];
+          const body = [askCommandDefinition.toJSON(), settingsCommandDefinition.toJSON()];
           await rest.put(Routes.applicationCommands(readyClient.user.id), { body });
-          logger.info({ count: body.length }, 'Auto-synced global slash commands (/ask, /settings)');
+          logger.info(
+            { count: body.length },
+            'Auto-synced global slash commands (/ask, /settings)',
+          );
         } catch (err) {
           logger.error({ err }, 'Failed to auto-sync slash commands on startup');
         }

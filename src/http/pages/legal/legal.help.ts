@@ -1,4 +1,5 @@
-export const YUNIMI_INVITE_URL = 'https://discord.com/oauth2/authorize?client_id=1576690932609192048';
+export const YUNIMI_INVITE_URL =
+  'https://discord.com/oauth2/authorize?client_id=1576690932609192048';
 
 import type { LegalFaqItem, LegalFlowNode, LegalTint } from './legal.types.js';
 
@@ -26,7 +27,8 @@ export const HELP_FLOW_NODES: readonly LegalFlowNode[] = [
     tint: 'clay',
     kicker: 'Step 02 • Default',
     title: 'Fast Mode (Groq)',
-    subtitle: 'Text-only replies using Maomao persona + last 5 messages across 4 Groq models.',
+    subtitle:
+      'Text-only replies using Yunimi’s sweet girlfriend persona + last 5 messages across 4 Groq models.',
     dark: true,
   },
   {
@@ -34,7 +36,8 @@ export const HELP_FLOW_NODES: readonly LegalFlowNode[] = [
     tint: 'olive',
     kicker: 'Step 03 • Fallback & Full',
     title: 'Gemma 4 + Memory/Tools',
-    subtitle: 'If Groq is rate-limited or Fast Mode is Off, runs full Gemma chain with enabled memory & tools.',
+    subtitle:
+      'If Groq is rate-limited or Fast Mode is Off, runs full Gemma chain with enabled memory & tools.',
   },
 ];
 

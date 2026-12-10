@@ -18,7 +18,7 @@ export const TERMS_FACTS: readonly LegalFact[] = [
     icon: 'bot',
     tint: 'clay',
     title: 'AI persona & limits',
-    text: 'Yunimi has a blunt, witty persona and generates AI responses that can be wrong — never rely on it for critical advice.',
+    text: 'Yunimi has a sweet, flirty girlfriend persona and generates AI responses that can be wrong — never rely on it for critical advice.',
   },
   {
     icon: 'github',
@@ -34,14 +34,16 @@ export const TERMS_FLOW_NODES: readonly LegalFlowNode[] = [
     tint: 'olive',
     kicker: 'User Quota',
     title: '500 messages / day',
-    subtitle: 'Per-user daily UTC quota plus per-minute burst protection so chat stays fast for everyone.',
+    subtitle:
+      'Per-user daily UTC quota plus per-minute burst protection so chat stays fast for everyone.',
   },
   {
     icon: 'sliders',
     tint: 'clay',
     kicker: 'Server Controls',
     title: '1,000 msgs / day & Override',
-    subtitle: 'Admins can restrict allowed channels and enforce Server Override for reply style, persona, and Fast Mode.',
+    subtitle:
+      'Admins can restrict allowed channels and enforce Server Override for reply style, persona, and Fast Mode.',
     dark: true,
   },
   {
@@ -49,7 +51,8 @@ export const TERMS_FLOW_NODES: readonly LegalFlowNode[] = [
     tint: 'kraft',
     kicker: 'Safety & Conduct',
     title: 'Zero Abuse Policy',
-    subtitle: 'No CSAM, hate speech, harassment campaigns, jailbreak exploitation, or quota evasion.',
+    subtitle:
+      'No CSAM, hate speech, harassment campaigns, jailbreak exploitation, or quota evasion.',
   },
 ];
 
@@ -99,7 +102,7 @@ export const TERMS_SECTIONS: readonly LegalSection[] = [
     id: 'ai-disclaimer',
     title: 'AI-generated content and persona disclaimer',
     html: `
-      <p>Yunimi’s replies are generated automatically by large language models (Groq, Google Gemini, and Gemma) using a blunt, deadpan, witty character persona. Replies may include playful roasts, casual profanity, or factual mistakes.</p>
+      <p>Yunimi’s replies are generated automatically by large language models (Groq, Google Gemini, and Gemma) using a sweet, affectionate, flirty girlfriend persona. Replies are for entertainment and companionship and may include factual mistakes.</p>
       <p><strong>Not professional advice.</strong> Yunimi’s output is for entertainment and general assistance only and never constitutes medical, legal, financial, or safety-critical advice.</p>`,
   },
   {
@@ -128,9 +131,9 @@ export const TERMS_SECTIONS: readonly LegalSection[] = [
 
 export const TERMS_FAQS: readonly LegalFaqItem[] = [
   {
-    question: 'Why did Yunimi roast me or swear?',
+    question: 'What is Yunimi’s personality like?',
     answerHtml:
-      'Yunimi uses a deadpan, sharp-tongued, blunt character persona designed for witty banter while still blocking slurs, hate speech, CSAM, and self-harm/violence assistance. Server admins can also set a custom Server Persona in <code class="inline-code">/settings</code>.',
+      'Yunimi uses a super sweet, affectionate, constantly flirty girlfriend persona designed for warm, playful companionship while still blocking slurs, hate speech, explicit NSFW/CSAM, and self-harm/violence assistance. Server admins can also set a custom Server Persona in <code class="inline-code">/settings</code>.',
   },
   {
     question: 'What happens when I hit the daily quota?',
